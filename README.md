@@ -52,6 +52,13 @@ a ChatGPT account for authentication. Discovery and assessments may incur costs.
 Your CV, profile, credentials and database are private local data. The inbox is
 for a trusted local user, not public access.
 
+To use Firecrawl Cloud instead of the local scraper, set `FIRECRAWL_URL` and
+`FIRECRAWL_API_KEY` in `.env` as shown in `.env.example`, then start only the
+application and Redis services with `docker compose up -d web workers scheduler redis`.
+Scrapes are sent to Firecrawl and may incur charges. Existing `.env` files that
+set `FIRECRAWL_URL=http://127.0.0.1:3002` should remove that setting when using
+the local scraper in Compose.
+
 For other commands, run `pnpm job-hunter --help`.
 
 ## Development

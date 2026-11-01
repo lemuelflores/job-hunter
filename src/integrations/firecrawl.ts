@@ -34,17 +34,27 @@ export async function scrapePage(
   const pageUrl = v.parse(PageUrl, url, {
     message: 'Invalid Firecrawl page URL',
   });
+  const baseUrl = v.parse(
+    PageUrl,
+    process.env.FIRECRAWL_URL || 'http://127.0.0.1:3002',
+    { message: 'Invalid FIRECRAWL_URL' },
+  );
+  const apiKey = process.env.FIRECRAWL_API_KEY;
   const timeout = AbortSignal.timeout(75_000);
   const response = await (options.fetch ?? fetch)(
-    `${(process.env.FIRECRAWL_URL ?? 'http://127.0.0.1:3002').replace(/\/$/, '')}/v2/scrape`,
+    `${baseUrl.replace(/\/$/, '')}/v2/scrape`,
     {
       method: 'POST',
       redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
       body: JSON.stringify({
         url: pageUrl,
         formats: ['markdown'],
         timeout: 60_000,
+        maxAge: 0,
       }),
       signal: options.signal
         ? AbortSignal.any([options.signal, timeout])

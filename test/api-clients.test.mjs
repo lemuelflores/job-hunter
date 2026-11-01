@@ -129,6 +129,41 @@ test('Firecrawl client accepts HTTP and HTTPS page URLs unchanged', async () => 
   }
 });
 
+test('Firecrawl client authenticates requests to the configured remote endpoint', async (t) => {
+  const originalUrl = process.env.FIRECRAWL_URL;
+  const originalKey = process.env.FIRECRAWL_API_KEY;
+  process.env.FIRECRAWL_URL = 'https://api.firecrawl.dev/';
+  process.env.FIRECRAWL_API_KEY = 'fc-test-key';
+  t.after(() => {
+    if (originalUrl === undefined) delete process.env.FIRECRAWL_URL;
+    else process.env.FIRECRAWL_URL = originalUrl;
+    if (originalKey === undefined) delete process.env.FIRECRAWL_API_KEY;
+    else process.env.FIRECRAWL_API_KEY = originalKey;
+  });
+  await scrapePage('https://example.test/job', {
+    fetch: async (endpoint, init) => {
+      assert.equal(endpoint, 'https://api.firecrawl.dev/v2/scrape');
+      assert.equal(init.headers.Authorization, 'Bearer fc-test-key');
+      return Response.json({ success: true, data: { markdown: 'Listing' } });
+    },
+  });
+});
+
+test('Firecrawl client omits authorization when no API key is configured', async (t) => {
+  const original = process.env.FIRECRAWL_API_KEY;
+  process.env.FIRECRAWL_API_KEY = '';
+  t.after(() => {
+    if (original === undefined) delete process.env.FIRECRAWL_API_KEY;
+    else process.env.FIRECRAWL_API_KEY = original;
+  });
+  await scrapePage('https://example.test/job', {
+    fetch: async (_endpoint, init) => {
+      assert.equal(init.headers.Authorization, undefined);
+      return Response.json({ success: true, data: { markdown: 'Listing' } });
+    },
+  });
+});
+
 test('Firecrawl client sends Markdown options and returns data without extraction policy', async (t) => {
   const original = process.env.FIRECRAWL_URL;
   process.env.FIRECRAWL_URL = 'http://localhost:3333/';
@@ -151,6 +186,7 @@ test('Firecrawl client sends Markdown options and returns data without extractio
           url: 'https://example.test/job',
           formats: ['markdown'],
           timeout: 60_000,
+          maxAge: 0,
         });
         return Response.json({ ...result, unrelated: 'omit' });
       },

@@ -39,7 +39,7 @@ services:
     command: [workers]
     stop_grace_period: 3m
     environment:
-      FIRECRAWL_URL: http://firecrawl:3002
+      FIRECRAWL_URL: ${FIRECRAWL_URL:-http://firecrawl:3002}
       REDIS_URL: redis://redis:6379
     depends_on:
       redis:

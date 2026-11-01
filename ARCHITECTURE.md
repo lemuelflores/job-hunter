@@ -146,9 +146,9 @@ service authentication scheme. Listing/model text is untrusted: integrations
 validate interpreted fields, prompts separate all three input documents from instructions,
 and the browser renders text rather than listing-supplied HTML.
 
-Compose runs the application roles alongside Redis and self-hosted Firecrawl
-with its browser service. Application processes share the checkout, SQLite file,
-and OAuth credentials. SQLite, Redis, and credentials have separate persistence
+Compose can run the application roles alongside Redis and self-hosted Firecrawl
+with its browser service; Firecrawl can instead be remote. Application processes
+share the checkout, SQLite file, and OAuth credentials. SQLite, Redis, and credentials have separate persistence
 and backup needs; Redis is not a replacement for domain storage. Secrets and
 credentials and candidate documents are local plaintext files and must remain
 private. All application containers share the checkout and can access those
