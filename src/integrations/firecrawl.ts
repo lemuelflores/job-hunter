@@ -27,6 +27,42 @@ const ScrapeResponse = v.object({
 
 export type FirecrawlScrape = v.InferOutput<typeof ScrapeResponse>;
 
+interface Waiter {
+  grant: () => void;
+}
+
+let activeRequests = 0;
+const waiters: Waiter[] = [];
+
+async function acquireRequest(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (activeRequests < 2) {
+    activeRequests++;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const waiter: Waiter = {
+      grant: () => {
+        signal?.removeEventListener('abort', abort);
+        resolve();
+      },
+    };
+    const abort = () => {
+      const index = waiters.indexOf(waiter);
+      if (index !== -1) waiters.splice(index, 1);
+      reject(signal?.reason);
+    };
+    waiters.push(waiter);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+function releaseRequest(): void {
+  const next = waiters.shift();
+  if (next) next.grant();
+  else activeRequests--;
+}
+
 export async function scrapePage(
   url: string,
   options: ExtractionOptions = {},
@@ -40,31 +76,37 @@ export async function scrapePage(
     { message: 'Invalid FIRECRAWL_URL' },
   );
   const apiKey = process.env.FIRECRAWL_API_KEY;
-  const timeout = AbortSignal.timeout(75_000);
-  const response = await (options.fetch ?? fetch)(
-    `${baseUrl.replace(/\/$/, '')}/v2/scrape`,
-    {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  await acquireRequest(options.signal);
+  try {
+    options.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(75_000);
+    const response = await (options.fetch ?? fetch)(
+      `${baseUrl.replace(/\/$/, '')}/v2/scrape`,
+      {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          url: pageUrl,
+          formats: ['markdown'],
+          timeout: 60_000,
+          maxAge: 0,
+        }),
+        signal: options.signal
+          ? AbortSignal.any([options.signal, timeout])
+          : timeout,
       },
-      body: JSON.stringify({
-        url: pageUrl,
-        formats: ['markdown'],
-        timeout: 60_000,
-        maxAge: 0,
-      }),
-      signal: options.signal
-        ? AbortSignal.any([options.signal, timeout])
-        : timeout,
-    },
-  );
-  if (!response.ok) throw new Error(`Firecrawl HTTP ${response.status}`);
-  return v.parse(ScrapeResponse, await response.json(), {
-    message: 'Invalid Firecrawl scrape response',
-  });
+    );
+    if (!response.ok) throw new Error(`Firecrawl HTTP ${response.status}`);
+    return v.parse(ScrapeResponse, await response.json(), {
+      message: 'Invalid Firecrawl scrape response',
+    });
+  } finally {
+    releaseRequest();
+  }
 }
 
 export async function scrapeListing(

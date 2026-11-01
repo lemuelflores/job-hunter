@@ -3,6 +3,82 @@ import { test } from 'node:test';
 import { PageError } from '../src/integrations/extraction.ts';
 import { scrapeListing } from '../src/integrations/firecrawl.ts';
 
+test('concurrent Firecrawl calls wait for one of two active requests', async (t) => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const started = [];
+  const fetch = async (_endpoint, init) => {
+    started.push(JSON.parse(init.body).url);
+    await gate.promise;
+    return Response.json({ success: true, data: { markdown: 'Listing' } });
+  };
+  const calls = [1, 2, 3].map((id) =>
+    scrapeListing(`https://example.test/${id}`, { fetch }),
+  );
+  await Promise.resolve();
+  assert.deepEqual(started, [
+    'https://example.test/1',
+    'https://example.test/2',
+  ]);
+  gate.resolve();
+  await Promise.all(calls);
+  assert.deepEqual(started, [
+    'https://example.test/1',
+    'https://example.test/2',
+    'https://example.test/3',
+  ]);
+});
+
+test('a cancelled waiting request never reaches Firecrawl or consumes a permit', async (t) => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const fetch = async () => {
+    await gate.promise;
+    return Response.json({ success: true, data: { markdown: 'Listing' } });
+  };
+  const first = scrapeListing('https://example.test/1', { fetch });
+  const second = scrapeListing('https://example.test/2', { fetch });
+  const controller = new AbortController();
+  const failure = new Error('cancelled while waiting');
+  const waiting = scrapeListing('https://example.test/3', {
+    signal: controller.signal,
+    fetch: async () => assert.fail('cancelled request reached Firecrawl'),
+  });
+  controller.abort(failure);
+  await assert.rejects(waiting, (error) => error === failure);
+  gate.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(await scrapeListing('https://example.test/4', { fetch }), {
+    text: 'Listing',
+  });
+});
+
+test('a failed Firecrawl request releases its permit to a waiting request', async (t) => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const failure = new Error('network failure');
+  const first = scrapeListing('https://example.test/1', {
+    fetch: async () => {
+      await gate.promise;
+      throw failure;
+    },
+  });
+  const second = scrapeListing('https://example.test/2', {
+    fetch: async () => {
+      await gate.promise;
+      return Response.json({ success: true, data: { markdown: 'Listing' } });
+    },
+  });
+  const third = scrapeListing('https://example.test/3', {
+    fetch: async () =>
+      Response.json({ success: true, data: { markdown: 'Third' } }),
+  });
+  gate.resolve();
+  await assert.rejects(first, (error) => error === failure);
+  await second;
+  assert.deepEqual(await third, { text: 'Third' });
+});
+
 test('extraction returns usable Markdown unchanged', async () => {
   // Arrange: provide a listing URL and the Markdown returned by the scraper.
   const url = 'https://example.test/job';

@@ -209,7 +209,8 @@ export class ReviewQueues {
     process: (id: number) => Promise<void>,
     signal?: AbortSignal,
   ) {
-    await this.queues[stage].setGlobalConcurrency(1);
+    const concurrency = stage === 'crawl' ? 2 : 1;
+    await this.queues[stage].setGlobalConcurrency(concurrency);
     const worker = new Worker(
       stage,
       async (task) => {
@@ -262,7 +263,7 @@ export class ReviewQueues {
       {
         prefix: this.prefix,
         connection: { url: this.url },
-        concurrency: 1,
+        concurrency,
       },
     );
     worker.on('error', (error) =>

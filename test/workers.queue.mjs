@@ -156,6 +156,37 @@ test('queue dispatch, recovery and process lifecycle', {
   }
 
   await t.test(
+    'crawl delivery processes two listings concurrently and retains the rest',
+    async (t) => {
+      const f = fixture(t);
+      const gate = Promise.withResolvers();
+      const firstTwo = Promise.withResolvers();
+      f.releases.push(gate.resolve);
+      const started = [];
+      const worker = await startCrawlWorker(f.store, f.queues, async (url) => {
+        started.push(url);
+        if (started.length === 2) firstTwo.resolve();
+        await gate.promise;
+        return { text: 'Job description' };
+      });
+      try {
+        f.store.saveResults([1, 2, 3, 4, 5].map(result));
+        await Promise.all(
+          [1, 2, 3, 4, 5].map((id) => f.queues.enqueue('crawl', id)),
+        );
+        assert.equal(await f.queues.queues.crawl.getGlobalConcurrency(), 2);
+        await firstTwo.promise;
+        assert.equal(started.length, 2);
+        gate.resolve();
+        await until(() => started.length === 5);
+      } finally {
+        gate.resolve();
+        await worker.close();
+      }
+    },
+  );
+
+  await t.test(
     'new workers leave retained legacy queue deliveries untouched',
     async (t) => {
       const f = fixture(t);

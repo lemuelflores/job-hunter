@@ -128,9 +128,11 @@ never receives candidate documents or saved listing text as raw inputs.
 - **Stale checks are fenced:** SQLite persists sweep progress, pacing and provider
   cooldowns independently of queue delivery. Late results cannot overwrite a
   later claim or review decision.
-- **Concurrency is per queue:** each queue admits one active task, while different
-  queues can overlap. Consumers share process resources and drain active work
-  before shutdown. OAuth refresh coordination is process-local; additional worker
+- **Concurrency is per queue:** the crawl queue admits two active tasks; other
+  queues admit one each. Firecrawl requests share a two-request limit within a
+  process, including stale checks, but not across processes. Consumers share
+  process resources and drain active work before shutdown. OAuth refresh
+  coordination is process-local; additional worker
   processes require reconsidering shared credential writes and token rotation.
 
 Discovery provenance is preserved across rediscovery. Root `discovery.ts` contains
