@@ -129,7 +129,7 @@ never receives candidate documents or saved listing text as raw inputs.
   cooldowns independently of queue delivery. Late results cannot overwrite a
   later claim or review decision.
 - **Concurrency is per queue:** the crawl queue admits two active tasks; other
-  queues admit one each. Firecrawl requests share a two-request limit within a
+  queues admit one each. Firecrawl requests share a configurable limit within a
   process, including stale checks, but not across processes. Consumers share
   process resources and drain active work before shutdown. OAuth refresh
   coordination is process-local; additional worker

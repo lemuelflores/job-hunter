@@ -36,7 +36,11 @@ const waiters: Waiter[] = [];
 
 async function acquireRequest(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
-  if (activeRequests < 2) {
+  const configured = process.env.FIRECRAWL_CONCURRENCY ?? '1';
+  const limit = Number(configured);
+  if (!/^[1-9]\d*$/.test(configured) || !Number.isSafeInteger(limit))
+    throw new Error('FIRECRAWL_CONCURRENCY must be a positive integer');
+  if (activeRequests < limit) {
     activeRequests++;
     return;
   }

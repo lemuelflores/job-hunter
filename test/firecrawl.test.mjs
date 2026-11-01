@@ -3,7 +3,38 @@ import { test } from 'node:test';
 import { PageError } from '../src/integrations/extraction.ts';
 import { scrapeListing } from '../src/integrations/firecrawl.ts';
 
+function setConcurrency(t, value) {
+  const original = process.env.FIRECRAWL_CONCURRENCY;
+  if (value === undefined) delete process.env.FIRECRAWL_CONCURRENCY;
+  else process.env.FIRECRAWL_CONCURRENCY = value;
+  t.after(() => {
+    if (original === undefined) delete process.env.FIRECRAWL_CONCURRENCY;
+    else process.env.FIRECRAWL_CONCURRENCY = original;
+  });
+}
+
+test('Firecrawl defaults to one active request', async (t) => {
+  setConcurrency(t, undefined);
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const started = [];
+  const fetch = async (_endpoint, init) => {
+    started.push(JSON.parse(init.body).url);
+    await gate.promise;
+    return Response.json({ success: true, data: { markdown: 'Listing' } });
+  };
+  const calls = [1, 2].map((id) =>
+    scrapeListing(`https://example.test/${id}`, { fetch }),
+  );
+  await Promise.resolve();
+  assert.deepEqual(started, ['https://example.test/1']);
+  gate.resolve();
+  await Promise.all(calls);
+  assert.equal(started.length, 2);
+});
+
 test('concurrent Firecrawl calls wait for one of two active requests', async (t) => {
+  setConcurrency(t, '2');
   const gate = Promise.withResolvers();
   t.after(() => gate.resolve());
   const started = [];
@@ -28,6 +59,19 @@ test('concurrent Firecrawl calls wait for one of two active requests', async (t)
     'https://example.test/3',
   ]);
 });
+
+for (const value of ['', '0', '-1', '1.5', 'abc', '9007199254740992']) {
+  test(`rejects invalid FIRECRAWL_CONCURRENCY ${JSON.stringify(value)}`, async (t) => {
+    setConcurrency(t, value);
+    await assert.rejects(
+      scrapeListing('https://example.test/job', {
+        fetch: async () =>
+          assert.fail('invalid configuration reached Firecrawl'),
+      }),
+      /FIRECRAWL_CONCURRENCY/,
+    );
+  });
+}
 
 test('a cancelled waiting request never reaches Firecrawl or consumes a permit', async (t) => {
   const gate = Promise.withResolvers();
