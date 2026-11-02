@@ -12,13 +12,13 @@ import {
 import { PageError } from '../src/integrations/extraction.ts';
 
 const url = 'https://himalayas.app/companies/linear/jobs/senior-engineer';
-const job = () => ({
-  guid: url,
-  description: '<h2>Role</h2><p>Build &amp; ship.</p>',
-  pubDate: 1793276907,
-  title: 'Engineer',
-  applicationLink: `${url}?utm_source=api`,
-});
+const detail = `# Engineer\n## Job Description\nBuild & ship.\n## Links\n📄 **Job Page:** ${url}?utm_source=mcp`;
+const response = (text) =>
+  Response.json({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { content: [{ type: 'text', text }] },
+  });
 
 test('Himalayas detail URLs are normalized and registered for discovery and extraction', () => {
   assert.equal(normalizeHimalayasUrl(`${url}/?ref=search#role`), url);
@@ -41,36 +41,29 @@ test('Himalayas detail URLs are normalized and registered for discovery and extr
   }
 });
 
-test('Himalayas fetches full details, preserving metadata without treating update time as posting time', async () => {
+test('Himalayas accepts JSON MCP responses and preserves detail text', async () => {
   const listing = await fetchHimalayasListing(`${url}?tracking=1`, {
     fetch: async (endpoint, options) => {
-      assert.equal(
-        endpoint,
-        'https://himalayas.app/jobs/api/companies/linear/jobs/senior-engineer',
-      );
+      assert.equal(endpoint, 'https://mcp.himalayas.app/mcp');
       assert.equal(options.redirect, 'error');
       assert.ok(options.signal instanceof AbortSignal);
-      return Response.json({ job: job() });
+      return response(detail);
     },
   });
   assert.match(listing.text, /Build & ship/);
-  assert.match(listing.text, /"title": "Engineer"/);
-  assert.match(listing.text, /utm_source=api/);
-  assert.doesNotMatch(listing.text, /<h2>|<p>/);
+  assert.match(listing.text, /Engineer/);
+  assert.match(listing.text, /utm_source=mcp/);
   assert.equal(listing.postedAt ?? null, null);
 });
 
-test('Himalayas distinguishes closed jobs from missing API paths and transient failures', async () => {
+test('Himalayas treats MCP endpoint HTTP failures as retryable', async () => {
   for (const status of [404, 410, 429, 500]) {
     await assert.rejects(
       fetchHimalayasListing(url, {
         fetch: async () => new Response(null, { status }),
       }),
       (error) =>
-        status === 410
-          ? error instanceof PageError && !error.retryable
-          : !(error instanceof PageError) &&
-            error.message.includes(String(status)),
+        !(error instanceof PageError) && error.message.includes(String(status)),
     );
   }
 });
@@ -79,27 +72,23 @@ test('Himalayas rejects malformed responses, mismatched identities and empty des
   for (const body of [
     null,
     {},
-    { job: { ...job(), guid: null } },
-    { job: { ...job(), description: null } },
+    { jsonrpc: '2.0', id: 1, result: {} },
+    { jsonrpc: '2.0', id: 1, result: { content: null } },
   ]) {
     await assert.rejects(
       fetchHimalayasListing(url, { fetch: async () => Response.json(body) }),
-      /Invalid Himalayas job response/,
+      /Invalid Himalayas MCP response/,
     );
   }
   await assert.rejects(
     fetchHimalayasListing(url, {
-      fetch: async () =>
-        Response.json({
-          job: { ...job(), guid: url.replace('linear', 'other') },
-        }),
+      fetch: async () => response(detail.replace('linear', 'other')),
     }),
     /identity mismatch/,
   );
   await assert.rejects(
     fetchHimalayasListing(url, {
-      fetch: async () =>
-        Response.json({ job: { ...job(), description: '<p>&nbsp;</p>' } }),
+      fetch: async () => response(detail.replace('Build & ship.', '')),
     }),
     /Empty Himalayas description/,
   );
