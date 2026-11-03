@@ -462,9 +462,11 @@ for (const viaAts of [true, false]) {
           ])
         : url.hostname === 'boards-api.greenhouse.io'
           ? Response.json({ id: 1, content: `<p>${extracted}</p>` })
-          : url.pathname === '/v2/scrape'
-            ? Response.json({ success: true, data: { markdown: extracted } })
-            : undefined,
+          : url.hostname === 'careers.example.com'
+            ? new Response('<html>No structured job</html>')
+            : url.pathname === '/v2/scrape'
+              ? Response.json({ success: true, data: { markdown: extracted } })
+              : undefined,
     );
     const enqueued = [];
     const outcome = await discoverFreehireJobs(
@@ -499,10 +501,12 @@ for (const viaAts of [true, false]) {
     );
     await assessJob(store, 1, documents, f.llm.assess);
     assert.deepEqual(store.getAssessment(1).assessment, assessment);
-    assert.equal(
-      f.requests[1].url.pathname,
-      viaAts ? '/v1/boards/example/jobs/1' : '/v2/scrape',
-    );
+    if (viaAts)
+      assert.equal(f.requests[1].url.pathname, '/v1/boards/example/jobs/1');
+    else {
+      assert.equal(f.requests[1].url.href, original);
+      assert.equal(f.requests[2].url.pathname, '/v2/scrape');
+    }
     const assessments = f.requests.filter(
       ({ url }) => url.hostname === 'chatgpt.com',
     );

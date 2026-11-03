@@ -28,6 +28,7 @@ import {
   searchGoogleListings,
 } from '../integrations/search/google.ts';
 import type { SearchListings } from '../integrations/search/types.ts';
+import { fetchStructuredListing } from '../integrations/structured-data.ts';
 import type { CrawlExtractors } from '../workflow/crawl.ts';
 import type { CliDependencies } from './cli.ts';
 
@@ -76,7 +77,11 @@ export const cliDependencies: CliDependencies = {
 };
 
 export function createCrawlExtractors(): CrawlExtractors {
-  return { ats: ATS_DEFINITIONS, fallback: scrapeListing };
+  return {
+    ats: ATS_DEFINITIONS,
+    structured: fetchStructuredListing,
+    fallback: scrapeListing,
+  };
 }
 
 export function createGoogleSearch(

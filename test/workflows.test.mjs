@@ -136,6 +136,8 @@ test('Freshteam discovery crawls full text through Firecrawl before assessment',
       return Response.json({
         organic_results: [{ link: `${url}?tracking=x`, title: 'Engineer' }],
       });
+    if (endpoint.hostname === 'example.freshteam.com')
+      return new Response('<html>No structured job</html>');
     if (endpoint.pathname === '/v2/scrape') {
       assert.equal(body.url, url);
       return Response.json({
@@ -156,7 +158,7 @@ test('Freshteam discovery crawls full text through Firecrawl before assessment',
   assert.deepEqual(f.store.getAssessment(1).assessment, assessment);
   assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
   await f.crawl(1);
-  assert.equal(f.requests.length, 3, 'completed extraction is reused');
+  assert.equal(f.requests.length, 4, 'completed extraction is reused');
 });
 
 test('discovery canonicalizes, deduplicates and returns only discovered unfinished IDs', async (t) => {
@@ -742,13 +744,41 @@ test('known API hosts reject invalid listing paths without scraping fallback', a
   assert.deepEqual(f.enqueued, []);
 });
 
+test('structured job data is checkpointed and handed off without Firecrawl', async (t) => {
+  const url = 'https://example.com/jobs/1';
+  const f = fixture(
+    t,
+    () =>
+      new Response(
+        `<script type="application/ld+json">${JSON.stringify({
+          '@type': 'JobPosting',
+          title: 'Backend engineer',
+          hiringOrganization: { name: 'Acme' },
+          datePosted: '2026-01-03',
+          description: '<p>Build Laravel services.</p>',
+        })}</script>`,
+      ),
+  );
+  f.store.saveResults([{ ...result(1), url, title: '' }]);
+  await f.crawl(1);
+  const saved = f.store.getJob(1);
+  assert.equal(saved.title, 'Backend engineer');
+  assert.equal(saved.company, 'Acme');
+  assert.match(saved.listing_text, /Build Laravel services/);
+  assert.deepEqual(f.enqueued, [{ stage: 'assessment', id: 1 }]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url.href, url);
+});
+
 for (const apiMissing of [false, true]) {
   test(`Firecrawl handles ${apiMissing ? 'an ATS identity without an API strategy' : 'an unmatched host'}`, async (t) => {
-    const f = fixture(t, () =>
-      Response.json({
-        success: true,
-        data: { markdown: 'Remote Laravel listing' },
-      }),
+    const f = fixture(t, ({ url }) =>
+      url.pathname === '/v2/scrape'
+        ? Response.json({
+            success: true,
+            data: { markdown: 'Remote Laravel listing' },
+          })
+        : new Response('<html>No structured job</html>'),
     );
     const extractors = createCrawlExtractors();
     const { extract: _extract, ...identity } = extractors.ats[0];
@@ -766,8 +796,9 @@ for (const apiMissing of [false, true]) {
       { ...extractors, ats: apiMissing ? [identity] : extractors.ats },
       f.enqueue,
     );
-    assert.equal(f.requests.length, 1);
-    assert.ok(f.requests[0].url.pathname.endsWith('/v2/scrape'));
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[0].url.href, f.store.getJob(1).url);
+    assert.ok(f.requests[1].url.pathname.endsWith('/v2/scrape'));
     assert.equal(f.store.getJob(1).listing_text, 'Remote Laravel listing');
     assert.deepEqual(f.enqueued, [{ stage: 'assessment', id: 1 }]);
   });

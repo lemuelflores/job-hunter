@@ -21,7 +21,7 @@ CLI / scheduler --> discovery queues --> search providers
                               |
                          crawl queue
                               |
-                 public ATS API / Firecrawl
+            public ATS API / JSON-LD / Firecrawl
                               |
                               v
                        SQLite: saved text
@@ -43,10 +43,10 @@ reads saved results, changes review status, and requests explicit retries; it
 does not run assessments.
 
 Google, Freehire, and manually submitted URLs feed the same crawl-first pipeline.
-Crawling uses a registered ATS's public API when available and Firecrawl otherwise.
-Native API failures never trigger a scraping fallback. The single holistic
-assessment uses saved source text, not search snippets or Freehire descriptions,
-which may be truncated.
+Crawling uses a registered ATS's public API when available; otherwise it tries
+HTML structured job data before Firecrawl. Native API failures never trigger a
+scraping fallback. The single holistic assessment uses saved source text, not
+search snippets or Freehire descriptions, which may be truncated.
 
 ## Code map and dependency boundaries
 
@@ -78,10 +78,10 @@ perform persistence or orchestration.
   do not add per-provider branches to entrypoints or workflows.
 - **Change discovery:** use `src/integrations/search/` for upstream requests and
   URL acceptance, and `src/workflow/discover.ts` for persistence and handoff.
-- **Change extraction:** use the ATS module or `src/integrations/firecrawl.ts` for
-  source-specific behavior; `src/workflow/crawl.ts` owns strategy selection and
-  checkpointing. Shared contracts and page errors live in
-  `src/integrations/extraction.ts`.
+- **Change extraction:** use the ATS module, `src/integrations/structured-data.ts`,
+  or `src/integrations/firecrawl.ts` for source-specific behavior;
+  `src/workflow/crawl.ts` owns strategy selection and checkpointing. Shared
+  contracts and page errors live in `src/integrations/extraction.ts`.
 - **Change stale checks:** `src/workflow/stale-check.ts` selects extractors and
   classifies availability; `src/infra/sqlite.ts` owns sweep, pacing, and provider
   cooldown state, while `src/infra/bullmq.ts` delivers checks.
@@ -106,7 +106,7 @@ never receives candidate documents or saved listing text as raw inputs.
   one SQLite transaction. Completed work is reused, not overwritten. Rediscovery
   does not reset saved text, decisions, review status, or exhausted stages.
 - **Listing identity is fill-only:** Freehire supplies discovery identity; native
-  ATS responses supply identity for Google and user listings. Assessment fills
+  ATS responses and structured job data can supply identity. Assessment fills
   remaining blanks at its checkpoint. Existing non-empty values and the first
   discovery source survive rediscovery and reassessment; historical assessments
   are not copied into listing fields automatically. An explicit identity backfill
@@ -155,8 +155,9 @@ and backup needs; Redis is not a replacement for domain storage. Secrets and
 credentials and candidate documents are local plaintext files and must remain
 private. All application containers share the checkout and can access those
 files; browser access is restricted separately. Root `discovery.ts` is executable,
-trusted configuration. Unmatched listing URLs reach the scraper,
-so its network access must remain within trusted deployment boundaries.
+trusted configuration. Unmatched listing URLs reach the application process and
+the scraper; neither is an SSRF protection boundary. Their network access must
+remain within trusted deployment boundaries.
 
 The ChatGPT subscription integration uses unofficial endpoints, and some public
 ATS APIs are undocumented. Keep upstream assumptions inside their adapters.

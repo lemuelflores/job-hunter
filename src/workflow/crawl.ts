@@ -10,6 +10,7 @@ import { type EnqueueStage, enqueueMissingStages } from './enqueue.ts';
 
 export interface CrawlExtractors {
   ats: readonly AtsDefinition[];
+  structured?: ListingExtractor;
   fallback: ListingExtractor;
 }
 
@@ -23,6 +24,18 @@ export async function extractListing(
     matchesAtsHost(hostname, definition.hosts),
   );
   if (ats?.extract) return ats.extract(url, { signal });
+  if (extractors.structured) {
+    try {
+      const listing = await extractors.structured(url, { signal });
+      signal?.throwIfAborted();
+      return listing;
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.info(
+        `[structured-data] Falling back: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
   const { text, postedAt } = await extractors.fallback(url, { signal });
   return { text, postedAt };
 }
