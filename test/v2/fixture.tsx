@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { AddListingDialog } from '../../src/app/add-listing-dialog.tsx';
 import {
   type ReviewListing,
   ReviewScreen,
@@ -183,6 +184,7 @@ function Fixture() {
   const mode = new URLSearchParams(window.location.search).get('state');
   return (
     <ReviewScreen
+      addControl={<AddListingDialog onAdd={async () => ({ added: true })} />}
       state={
         mode === 'loading'
           ? { status: 'loading' }

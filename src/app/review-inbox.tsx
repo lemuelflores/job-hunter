@@ -1,5 +1,6 @@
 'use client';
 
+import * as Popover from '@radix-ui/react-popover';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { Assessment } from '../core/assessment.ts';
 import type { ReviewStatus } from '../core/listing.ts';
@@ -583,76 +584,85 @@ export function ReviewInbox({
                   if (selected !== null) select(null, 'replace');
                 }}
               />
-              <details className="filters">
-                <summary
+              <Popover.Root>
+                <Popover.Trigger
                   className="filters__toggle"
                   aria-label="Filters"
                   title="Filters"
                 >
                   ☰
-                </summary>
-                <div className="filters__panel">
-                  <div className="filters__heading">Filter listings</div>
-                  <label className="filters__field">
-                    Review status{' '}
-                    <select
-                      className="filters__select"
-                      aria-label="Review status"
-                      value={status}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        if (
-                          value === 'active' ||
-                          value === 'applied' ||
-                          value === 'hidden' ||
-                          value === 'rejected' ||
-                          value === 'stale'
-                        ) {
-                          setStatus(value);
-                          if (selected !== null) select(null, 'replace');
-                        }
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content
+                    className="filters__panel"
+                    align="end"
+                    sideOffset={8}
+                    aria-labelledby="filters-heading"
+                  >
+                    <div id="filters-heading" className="filters__heading">
+                      Filter listings
+                    </div>
+                    <label className="filters__field">
+                      Review status{' '}
+                      <select
+                        className="filters__select"
+                        aria-label="Review status"
+                        value={status}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          if (
+                            value === 'active' ||
+                            value === 'applied' ||
+                            value === 'hidden' ||
+                            value === 'rejected' ||
+                            value === 'stale'
+                          ) {
+                            setStatus(value);
+                            if (selected !== null) select(null, 'replace');
+                          }
+                        }}
+                      >
+                        <option value="active">Active</option>
+                        <option value="applied">Applied</option>
+                        <option value="hidden">Hidden</option>
+                        <option value="rejected">Rejected</option>
+                        <option value="stale">Stale</option>
+                      </select>
+                    </label>
+                    <fieldset className="filters__group">
+                      <legend>Recommendation</legend>
+                      {(['Apply', 'Maybe', 'Skip'] as const).map((verdict) => (
+                        <label key={verdict}>
+                          <input
+                            type="checkbox"
+                            checked={verdicts.includes(verdict)}
+                            onChange={(event) => {
+                              if (selected !== null) select(null, 'replace');
+                              setVerdicts(
+                                event.target.checked
+                                  ? [...verdicts, verdict]
+                                  : verdicts.filter((item) => item !== verdict),
+                              );
+                            }}
+                          />{' '}
+                          {verdict}
+                        </label>
+                      ))}
+                    </fieldset>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => {
+                        setVerdicts([]);
+                        setStatus('active');
+                        if (selected !== null) select(null, 'replace');
                       }}
                     >
-                      <option value="active">Active</option>
-                      <option value="applied">Applied</option>
-                      <option value="hidden">Hidden</option>
-                      <option value="rejected">Rejected</option>
-                      <option value="stale">Stale</option>
-                    </select>
-                  </label>
-                  <fieldset className="filters__group">
-                    <legend>Recommendation</legend>
-                    {(['Apply', 'Maybe', 'Skip'] as const).map((verdict) => (
-                      <label key={verdict}>
-                        <input
-                          type="checkbox"
-                          checked={verdicts.includes(verdict)}
-                          onChange={(event) => {
-                            if (selected !== null) select(null, 'replace');
-                            setVerdicts(
-                              event.target.checked
-                                ? [...verdicts, verdict]
-                                : verdicts.filter((item) => item !== verdict),
-                            );
-                          }}
-                        />{' '}
-                        {verdict}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => {
-                      setVerdicts([]);
-                      setStatus('active');
-                      if (selected !== null) select(null, 'replace');
-                    }}
-                  >
-                    Clear filters
-                  </button>
-                </div>
-              </details>
+                      Clear filters
+                    </button>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
             </div>
             <p className="inbox__notice" role="status">
               {filtered.length.toLocaleString('en-US')} of{' '}

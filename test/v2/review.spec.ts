@@ -1,5 +1,74 @@
 import { expect, test } from '@playwright/test';
 
+test('add URL dialog preserves a draft and restores focus after Escape', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: 'Add URL' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Add a listing' });
+  const input = dialog.getByLabel('Job listing URL');
+  await expect(input).toBeFocused();
+  await input.fill('https://example.com/draft');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(input).toHaveValue('https://example.com/draft');
+});
+
+test('clicking the backdrop dismisses the add URL dialog without clearing its draft', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add URL' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a listing' });
+  await dialog.getByLabel('Job listing URL').fill('https://example.com/draft');
+  await page.mouse.click(5, 5);
+  await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: 'Add URL' }).click();
+  await expect(dialog.getByLabel('Job listing URL')).toHaveValue(
+    'https://example.com/draft',
+  );
+});
+
+test('filter and add URL overlays animate unless reduced motion is requested', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByLabel('Filters').click();
+  const filters = page.getByRole('dialog', { name: 'Filter listings' });
+  await expect(filters).not.toHaveCSS('animation-name', 'none');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Add URL' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a listing' });
+  await expect(dialog).not.toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(dialog).toHaveCSS('animation-name', 'none');
+  await page.keyboard.press('Escape');
+  await page.getByLabel('Filters').click();
+  await expect(filters).toHaveCSS('animation-name', 'none');
+});
+
+test('filter and add URL overlays animate when dismissed', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Filters').click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.filters__panel[data-state="closed"]')).toHaveCSS(
+    'animation-name',
+    'popover-out',
+  );
+  await page.getByRole('button', { name: 'Add URL' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.add-dialog[data-state="closed"]')).toHaveCSS(
+    'animation-name',
+    'dialog-out',
+  );
+  await expect(
+    page.locator('.add-dialog__overlay[data-state="closed"]'),
+  ).toHaveCSS('animation-name', 'overlay-out');
+});
+
 test('missing identity reflects processing without replacing the report', async ({
   page,
 }) => {
@@ -53,6 +122,30 @@ test('search and recommendation filters select a complete report', async ({
   await page.getByLabel('Apply', { exact: true }).check();
   await expect(page.getByRole('link', { name: /Beta/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: /Alpha/ })).toBeVisible();
+});
+
+test('clicking outside dismisses filters without clearing selections', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByLabel('Filters').click();
+  await page.getByLabel('Apply', { exact: true }).check();
+  await expect(page.getByLabel('Review status')).toBeVisible();
+  await page.getByLabel('Find an evaluation').click();
+  await expect(page.getByLabel('Review status')).toBeHidden();
+  await expect(page.getByRole('link', { name: /Beta/ })).toHaveCount(0);
+  await page.getByLabel('Filters').click();
+  await expect(page.getByLabel('Apply', { exact: true })).toBeChecked();
+});
+
+test('Escape dismisses filters and returns focus to the trigger', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByLabel('Filters').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByLabel('Review status')).toBeHidden();
+  await expect(page.getByLabel('Filters')).toBeFocused();
 });
 
 test('fixture actions hide and restore without losing saved assessment', async ({

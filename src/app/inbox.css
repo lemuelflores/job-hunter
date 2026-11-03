@@ -80,15 +80,103 @@ a:focus-visible,
   font-size: 24px;
 }
 .add-dialog {
+  position: fixed;
+  z-index: 11;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   width: min(32rem, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--card);
   color: var(--ink);
   padding: 24px;
 }
-.add-dialog::backdrop {
+.add-dialog__overlay {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
   background: rgb(0 0 0 / 45%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .add-dialog__overlay[data-state="open"] {
+    animation: overlay-in 150ms ease-out;
+  }
+  .add-dialog__overlay[data-state="closed"] {
+    animation: overlay-out 120ms ease-in;
+  }
+  .add-dialog[data-state="open"] {
+    animation: dialog-in 150ms ease-out;
+  }
+  .add-dialog[data-state="closed"] {
+    animation: dialog-out 120ms ease-in;
+  }
+  .filters__panel[data-state="open"] {
+    transform-origin: var(--radix-popover-content-transform-origin);
+    animation: popover-in 150ms ease-out;
+  }
+  .filters__panel[data-state="closed"] {
+    transform-origin: var(--radix-popover-content-transform-origin);
+    animation: popover-out 120ms ease-in;
+  }
+  @keyframes overlay-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes overlay-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+  }
+  @keyframes dialog-out {
+    from {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.97);
+    }
+  }
+  @keyframes popover-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes popover-out {
+    from {
+      opacity: 1;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
 }
 .add-dialog h2 {
   margin-top: 0;
@@ -164,29 +252,25 @@ a:focus-visible,
   place-items: center;
   width: 34px;
   height: 34px;
+  padding: 0;
+  border: 0;
   border-radius: 6px;
+  background: transparent;
   color: var(--muted);
-  list-style: none;
   cursor: pointer;
-}
-.filters__toggle::-webkit-details-marker {
-  display: none;
 }
 .filters__toggle svg {
   width: 20px;
   height: 20px;
 }
 .filters__toggle:hover,
-.filters[open] .filters__toggle {
+.filters__toggle[data-state="open"] {
   background: var(--accent-soft);
   color: var(--accent);
 }
 .filters__panel {
-  position: absolute;
   z-index: 3;
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(100%, 320px);
+  width: min(320px, var(--radix-popover-content-available-width));
   display: grid;
   gap: 10px;
   padding: 16px;
