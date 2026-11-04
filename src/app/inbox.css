@@ -237,6 +237,9 @@ a:focus-visible,
 .inbox__search {
   padding: 9px 48px 9px 10px;
 }
+.inbox__search:focus-visible {
+  outline-offset: -3px;
+}
 .inbox__search::placeholder,
 .add-dialog input::placeholder {
   color: var(--muted);
@@ -271,6 +274,8 @@ a:focus-visible,
 .filters__panel {
   z-index: 3;
   width: min(320px, var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
   display: grid;
   gap: 10px;
   padding: 16px;
@@ -310,39 +315,11 @@ a:focus-visible,
   border-color: #aab9b0;
   background: #f7faf7;
 }
-.filters__group {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+.filters__multiple option {
+  padding: 4px;
 }
-.filters__group legend {
-  margin-bottom: 8px;
-  padding: 0;
-  font-size: 12px;
-  font-weight: 600;
-}
-.filters__group label {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 36px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.filters__group label:has(input:checked) {
-  border-color: #91bda5;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.filters__group input[type="checkbox"] {
+.filters__slider {
+  width: 100%;
   accent-color: var(--accent);
 }
 .inbox__list {

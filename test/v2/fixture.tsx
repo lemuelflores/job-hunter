@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AddListingDialog } from '../../src/app/add-listing-dialog.tsx';
 import {
@@ -66,7 +66,7 @@ const initial: ReviewListing[] = [
     foundAt: '2026-01-02',
     reviewStatus: 'active',
     processing: 'complete',
-    assessment: { ...assessment, verdict: 'Maybe' },
+    assessment: { ...assessment, verdict: 'Maybe', score: 3.5 },
     error: null,
   },
   {
@@ -128,6 +128,12 @@ const initial: ReviewListing[] = [
 ];
 
 function Fixture() {
+  const [search, setSearch] = useState(window.location.search);
+  useEffect(() => {
+    const sync = () => setSearch(window.location.search);
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
   const [listings, setListings] = useState(() => {
     if (
       new URLSearchParams(window.location.search).get('identity') === 'missing'
@@ -184,6 +190,12 @@ function Fixture() {
   const mode = new URLSearchParams(window.location.search).get('state');
   return (
     <ReviewScreen
+      search={search}
+      onSearchChange={(next) => {
+        const url = `${window.location.pathname}${next}${window.location.hash}`;
+        window.history.replaceState(null, '', url);
+        setSearch(window.location.search);
+      }}
       addControl={<AddListingDialog onAdd={async () => ({ added: true })} />}
       state={
         mode === 'loading'

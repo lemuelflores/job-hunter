@@ -3,7 +3,7 @@
 import * as Popover from '@radix-ui/react-popover';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { Assessment } from '../core/assessment.ts';
-import type { ReviewStatus } from '../core/listing.ts';
+import { REVIEW_STATUSES, type ReviewStatus } from '../core/listing.ts';
 import { relativeDate } from './relative-date.ts';
 
 export type { ReviewStatus } from '../core/listing.ts';
@@ -34,7 +34,13 @@ interface ReviewInboxProps {
   addControl?: ReactNode;
   now?: number;
   selectedId?: number | null;
-  onSelect?: (id: number | null, mode?: 'push' | 'replace') => void;
+  search: string;
+  onSearchChange: (search: string) => void;
+  onSelect?: (
+    id: number | null,
+    mode?: 'push' | 'replace',
+    search?: string,
+  ) => void;
 }
 
 export type ReviewLoadState =
@@ -49,6 +55,8 @@ export function ReviewScreen({
   onReload,
   now,
   selectedId,
+  search,
+  onSearchChange,
   onSelect,
   addControl,
 }: {
@@ -58,7 +66,13 @@ export function ReviewScreen({
   onReload: () => void;
   now?: number;
   selectedId?: number | null;
-  onSelect?: (id: number | null, mode?: 'push' | 'replace') => void;
+  search: string;
+  onSearchChange: (search: string) => void;
+  onSelect?: (
+    id: number | null,
+    mode?: 'push' | 'replace',
+    search?: string,
+  ) => void;
   addControl?: ReactNode;
 }) {
   if (state.status === 'loading')
@@ -86,6 +100,8 @@ export function ReviewScreen({
       addControl={addControl}
       now={now}
       selectedId={selectedId}
+      search={search}
+      onSearchChange={onSearchChange}
       onSelect={onSelect}
     />
   );
@@ -487,23 +503,137 @@ function Report({
   );
 }
 
+interface InboxFilters {
+  query: string;
+  status: ReviewStatus;
+  verdicts: Assessment['verdict'][];
+  minScore: string;
+}
+
+const recommendations = ['Apply', 'Maybe', 'Skip'] as const;
+const FILTER_DEBOUNCE_MS = 300;
+const validScore = (value: string) =>
+  /^(?:[0-4](?:\.\d)?|5(?:\.0)?)$/.test(value) && Number(value) > 0;
+
+function readFilters(
+  params: URLSearchParams,
+  defaultStatus: ReviewStatus,
+): InboxFilters {
+  const status = params.get('status');
+  const score = params.get('minScore') ?? '';
+  return {
+    query: params.get('q') ?? '',
+    status: REVIEW_STATUSES.find((value) => value === status) ?? defaultStatus,
+    verdicts: recommendations.filter((value) =>
+      params.getAll('recommendation').includes(value),
+    ),
+    minScore: validScore(score) ? score : '',
+  };
+}
+
+function filterListings(
+  listings: ReviewListing[],
+  { query, status, verdicts, minScore }: InboxFilters,
+) {
+  const term = query.trim().toLocaleLowerCase();
+  return listings.filter(
+    (item) =>
+      item.reviewStatus === status &&
+      (!verdicts.length ||
+        (item.assessment && verdicts.includes(item.assessment.verdict))) &&
+      (!validScore(minScore) ||
+        (item.assessment && item.assessment.score >= Number(minScore))) &&
+      [
+        item.company,
+        item.title,
+        item.processing,
+        item.assessment?.verdict ?? '',
+      ].some((value) => value.toLocaleLowerCase().includes(term)),
+  );
+}
+
+function useDebouncedFilter(
+  applied: string,
+  resetKey: number,
+  onApply: (value: string) => void,
+) {
+  const [value, setValue] = useState(applied);
+  const timer = useRef<number | null>(null);
+  const committed = useRef<string | null>(null);
+  const lastResetKey = useRef(resetKey);
+  const latestApplied = useRef(applied);
+  latestApplied.current = applied;
+  const latestOnApply = useRef(onApply);
+  latestOnApply.current = onApply;
+  useEffect(() => {
+    if (lastResetKey.current === resetKey && committed.current === applied) {
+      committed.current = null;
+      return;
+    }
+    lastResetKey.current = resetKey;
+    committed.current = null;
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+    setValue(applied);
+  }, [applied, resetKey]);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+  function change(next: string) {
+    setValue(next);
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (next === latestApplied.current) return;
+      committed.current = next;
+      latestOnApply.current(next);
+    }, FILTER_DEBOUNCE_MS);
+  }
+  return { value, change };
+}
+
+function SearchInput({
+  query,
+  resetKey,
+  onSearch,
+}: {
+  query: string;
+  resetKey: number;
+  onSearch: (query: string) => void;
+}) {
+  const { value, change } = useDebouncedFilter(query, resetKey, onSearch);
+  return (
+    <input
+      className="inbox__search"
+      id="search"
+      type="search"
+      placeholder="Company, role or verdict"
+      value={value}
+      onChange={(event) => change(event.target.value)}
+    />
+  );
+}
+
 export function ReviewInbox({
   listings,
   onStatusChange,
   onRetry,
   now,
   selectedId,
+  search,
+  onSearchChange,
   onSelect,
   addControl,
 }: ReviewInboxProps) {
-  const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<ReviewStatus>(
-    () =>
-      listings.find((item) => item.id === selectedId)?.reviewStatus ?? 'active',
-  );
-  const [verdicts, setVerdicts] = useState<Assessment['verdict'][]>([]);
+  const defaultStatus =
+    listings.find((item) => item.id === selectedId)?.reviewStatus ?? 'active';
+  const [searchResetKey, setSearchResetKey] = useState(0);
+  const filters = readFilters(new URLSearchParams(search), defaultStatus);
+  const { query, status, verdicts, minScore } = filters;
   const [localSelected, setLocalSelected] = useState<number | null>(null);
-  const previousSelectedId = useRef(selectedId);
   const selected = selectedId === undefined ? localSelected : selectedId;
   const currentTime = now ?? Date.now();
   function select(id: number | null, mode: 'push' | 'replace' = 'push') {
@@ -511,52 +641,36 @@ export function ReviewInbox({
     else setLocalSelected(id);
   }
   useEffect(() => {
-    if (previousSelectedId.current === selectedId) return;
-    previousSelectedId.current = selectedId;
-    if (selectedId == null) return;
-    const selectedListing = listings.find((item) => item.id === selectedId);
-    if (!selectedListing) return;
-    setStatus(selectedListing.reviewStatus);
-    const searchable = [
-      selectedListing.company,
-      selectedListing.title,
-      selectedListing.processing,
-      selectedListing.assessment?.verdict ?? '',
-    ];
-    if (
-      !searchable.some((value) =>
-        value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-      )
-    )
-      setQuery('');
-    if (
-      verdicts.length &&
-      (!selectedListing.assessment ||
-        !verdicts.includes(selectedListing.assessment.verdict))
-    )
-      setVerdicts([]);
-  }, [selectedId, listings, query, verdicts]);
-  const filtered = listings.filter(
-    (item) =>
-      item.reviewStatus === status &&
-      (!verdicts.length ||
-        (item.assessment && verdicts.includes(item.assessment.verdict))) &&
-      [
-        item.company,
-        item.title,
-        item.processing,
-        item.assessment?.verdict ?? '',
-      ].some((value) =>
-        value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-      ),
+    function resetSearch() {
+      setSearchResetKey((key) => key + 1);
+    }
+    window.addEventListener('popstate', resetSearch);
+    return () => window.removeEventListener('popstate', resetSearch);
+  }, []);
+  function updateFilters(changes: Partial<InboxFilters>) {
+    const url = new URL(window.location.href);
+    const next = {
+      ...readFilters(url.searchParams, defaultStatus),
+      ...changes,
+    };
+    for (const key of ['q', 'status', 'recommendation', 'minScore'])
+      url.searchParams.delete(key);
+    if (next.query) url.searchParams.set('q', next.query);
+    url.searchParams.set('status', next.status);
+    for (const verdict of next.verdicts)
+      url.searchParams.append('recommendation', verdict);
+    if (validScore(next.minScore))
+      url.searchParams.set('minScore', next.minScore);
+    onSearchChange(url.search);
+    if (!onSelect) setLocalSelected(null);
+  }
+  const score = useDebouncedFilter(minScore, searchResetKey, (value) =>
+    updateFilters({ minScore: value }),
   );
+  const filtered = filterListings(listings, filters);
   const current = filtered.find((item) => item.id === selected) ?? filtered[0];
   useEffect(() => {
     if (!onSelect) return;
-    const selectedListing = listings.find((item) => item.id === selected);
-    if (selectedListing && selectedListing.reviewStatus !== status) return;
-    if (selectedListing && !filtered.some((item) => item.id === selected))
-      return;
     const currentId = current?.id ?? null;
     if (selected !== currentId) onSelect(currentId, 'replace');
   }, [current?.id, filtered, listings, onSelect, selected, status]);
@@ -573,16 +687,10 @@ export function ReviewInbox({
               Find an evaluation
             </label>
             <div className="search-box">
-              <input
-                className="inbox__search"
-                id="search"
-                type="search"
-                placeholder="Company, role or verdict"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  if (selected !== null) select(null, 'replace');
-                }}
+              <SearchInput
+                query={query}
+                resetKey={searchResetKey}
+                onSearch={(value) => updateFilters({ query: value })}
               />
               <Popover.Root>
                 <Popover.Trigger
@@ -617,8 +725,7 @@ export function ReviewInbox({
                             value === 'rejected' ||
                             value === 'stale'
                           ) {
-                            setStatus(value);
-                            if (selected !== null) select(null, 'replace');
+                            updateFilters({ status: value });
                           }
                         }}
                       >
@@ -629,33 +736,67 @@ export function ReviewInbox({
                         <option value="stale">Stale</option>
                       </select>
                     </label>
-                    <fieldset className="filters__group">
-                      <legend>Recommendation</legend>
-                      {(['Apply', 'Maybe', 'Skip'] as const).map((verdict) => (
-                        <label key={verdict}>
-                          <input
-                            type="checkbox"
-                            checked={verdicts.includes(verdict)}
-                            onChange={(event) => {
-                              if (selected !== null) select(null, 'replace');
-                              setVerdicts(
-                                event.target.checked
-                                  ? [...verdicts, verdict]
-                                  : verdicts.filter((item) => item !== verdict),
-                              );
-                            }}
-                          />{' '}
-                          {verdict}
-                        </label>
-                      ))}
-                    </fieldset>
+                    <label className="filters__field">
+                      Recommendation
+                      <select
+                        className="filters__select filters__multiple"
+                        multiple
+                        size={1}
+                        value={verdicts}
+                        aria-describedby="recommendation-help"
+                        onChange={(event) => {
+                          const selected = Array.from(
+                            event.target.selectedOptions,
+                            (option) => option.value,
+                          );
+                          updateFilters({
+                            verdicts: recommendations.filter((verdict) =>
+                              selected.includes(verdict),
+                            ),
+                          });
+                        }}
+                      >
+                        {recommendations.map((verdict) => (
+                          <option key={verdict} value={verdict}>
+                            {verdict}
+                          </option>
+                        ))}
+                      </select>
+                      <span id="recommendation-help" className="filters__note">
+                        None selected means all.
+                      </span>
+                    </label>
+                    <label className="filters__field">
+                      Minimum score: {score.value || 'No minimum'}
+                      <input
+                        className="filters__slider"
+                        aria-label="Minimum score"
+                        aria-valuetext={score.value || 'No minimum'}
+                        type="range"
+                        min="0"
+                        max="5"
+                        step="0.1"
+                        value={score.value || '0'}
+                        onChange={(event) =>
+                          score.change(
+                            event.target.value === '0'
+                              ? ''
+                              : event.target.value,
+                          )
+                        }
+                      />
+                    </label>
                     <button
                       type="button"
                       className="button"
                       onClick={() => {
-                        setVerdicts([]);
-                        setStatus('active');
-                        if (selected !== null) select(null, 'replace');
+                        setSearchResetKey((key) => key + 1);
+                        updateFilters({
+                          query: '',
+                          status: 'active',
+                          verdicts: [],
+                          minScore: '',
+                        });
                       }}
                     >
                       Clear filters
@@ -678,7 +819,7 @@ export function ReviewInbox({
                 <li className="inbox__item" key={item.id}>
                   <a
                     className="report-row"
-                    href={`/${item.id}`}
+                    href={`/${item.id}${search}`}
                     aria-current={item.id === current?.id ? 'page' : undefined}
                     aria-controls="report-details"
                     onClick={(event) => {

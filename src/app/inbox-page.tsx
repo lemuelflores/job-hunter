@@ -5,7 +5,13 @@ import { LiveInbox } from './live-inbox.tsx';
 import { listInbox } from './review-data.ts';
 import type { ReviewLoadState } from './review-inbox.tsx';
 
-export function InboxPage({ id }: { id: number | null }) {
+export function InboxPage({
+  id,
+  query = '',
+}: {
+  id: number | null;
+  query?: string;
+}) {
   let state: ReviewLoadState;
   try {
     const store = new SqliteStore(
@@ -27,7 +33,7 @@ export function InboxPage({ id }: { id: number | null }) {
     notFound();
   if (id === null && state.status === 'ready') {
     const first = state.listings.find((item) => item.reviewStatus === 'active');
-    if (first) redirect(`/${first.id}`);
+    if (first) redirect(`/${first.id}${query ? `?${query}` : ''}`);
   }
   return <LiveInbox initialState={state} initialNow={Date.now()} />;
 }

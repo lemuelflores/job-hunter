@@ -199,7 +199,7 @@ test('production inbox displays and updates isolated saved reviews', {
   await page.getByLabel('Filters').click();
   await page.getByLabel('Review status').selectOption('hidden');
   await page.getByLabel('Filters').click();
-  await expect(page).toHaveURL(`${base}/1`);
+  await expect(page).toHaveURL(`${base}/1?status=hidden`);
   await page.getByRole('button', { name: 'Restore' }).click();
   await page.getByLabel('Filters').click();
   await page.getByLabel('Review status').selectOption('active');
@@ -234,6 +234,136 @@ test('production inbox displays and updates isolated saved reviews', {
   updated.saveListingText(2, 'Another saved source');
   updated.saveAssessment(2, assessment);
   updated.close();
+  await t.test(
+    'query-string changes filter the inbox without reloading',
+    async () => {
+      const queryPage = await browser.newPage();
+      await queryPage.goto(`${base}/2`);
+      await expect(
+        queryPage.getByRole('link', { name: /Second test engineer/ }),
+      ).toBeVisible();
+      await queryPage.evaluate(() =>
+        history.replaceState(null, '', '/2?q=Production'),
+      );
+      await expect(queryPage.getByLabel('Find an evaluation')).toHaveValue(
+        'Production',
+      );
+      await expect(
+        queryPage.getByRole('link', { name: /Production test engineer/ }),
+      ).toBeVisible();
+      await expect(
+        queryPage.getByRole('link', { name: /Second test engineer/ }),
+      ).toHaveCount(0);
+      await queryPage.close();
+    },
+  );
+  await t.test(
+    'an external query change cancels a pending search',
+    async () => {
+      const queryPage = await browser.newPage();
+      await queryPage.goto(`${base}/2`);
+      await expect(queryPage.getByLabel('Find an evaluation')).toBeVisible();
+      await queryPage.clock.install();
+      await queryPage.getByLabel('Find an evaluation').fill('Second');
+      await queryPage.evaluate(() =>
+        history.replaceState(null, '', '/2?q=Production'),
+      );
+      await expect(queryPage.getByLabel('Find an evaluation')).toHaveValue(
+        'Production',
+      );
+      await queryPage.clock.fastForward(300);
+      await expect(queryPage).toHaveURL(/q=Production/);
+      await expect(
+        queryPage.getByRole('link', { name: /Second test engineer/ }),
+      ).toHaveCount(0);
+      await queryPage.close();
+    },
+  );
+  await t.test(
+    'typing and applying a search does not add history entries',
+    async () => {
+      const searchPage = await browser.newPage();
+      await searchPage.goto(`${base}/2`);
+      await expect(searchPage.getByLabel('Find an evaluation')).toBeVisible();
+      await searchPage.clock.install({
+        time: new Date('2026-01-01T00:00:00Z'),
+      });
+      await searchPage.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
+      await searchPage.evaluate(() => {
+        window.historyWrites = [];
+        for (const method of ['pushState', 'replaceState']) {
+          const original = history[method].bind(history);
+          history[method] = (...args) => {
+            window.historyWrites.push({ method, url: String(args[2]) });
+            return original(...args);
+          };
+        }
+      });
+      const startLength = await searchPage.evaluate(() => history.length);
+      await searchPage
+        .getByLabel('Find an evaluation')
+        .pressSequentially('Production');
+      assert.equal(
+        await searchPage.evaluate(() => history.length),
+        startLength,
+      );
+      assert.deepEqual(
+        await searchPage.evaluate(() => window.historyWrites),
+        [],
+      );
+      await searchPage.clock.fastForward(300);
+      await expect(searchPage).toHaveURL(/q=Production/);
+      assert.equal(
+        await searchPage.evaluate(() => history.length),
+        startLength,
+      );
+      assert.deepEqual(
+        await searchPage.evaluate(() => [
+          ...new Set(
+            window.historyWrites.map((entry) => `${entry.method} ${entry.url}`),
+          ),
+        ]),
+        [
+          'replaceState /2?q=Production&status=active',
+          'replaceState /1?q=Production&status=active',
+        ],
+      );
+      await searchPage.close();
+    },
+  );
+  await t.test(
+    'filter links survive root redirect, listing navigation and reload',
+    async () => {
+      const filteredPage = await browser.newPage();
+      await filteredPage.goto(
+        `${base}/?q=engineer&recommendation=Skip&minScore=2`,
+      );
+      await expect(filteredPage.getByLabel('Find an evaluation')).toHaveValue(
+        'engineer',
+      );
+      await filteredPage
+        .getByRole('link', { name: /Production test engineer/ })
+        .click();
+      await expect(filteredPage).toHaveURL(
+        `${base}/1?q=engineer&recommendation=Skip&minScore=2`,
+      );
+      await filteredPage.reload();
+      await expect(filteredPage.getByLabel('Find an evaluation')).toHaveValue(
+        'engineer',
+      );
+      await filteredPage.getByLabel('Find an evaluation').fill('Production');
+      await expect(filteredPage).toHaveURL(/q=Production/);
+      await filteredPage.goBack();
+      await expect(filteredPage.getByLabel('Find an evaluation')).toHaveValue(
+        'engineer',
+      );
+      await filteredPage.goForward();
+      await expect(filteredPage.getByLabel('Find an evaluation')).toHaveValue(
+        'Production',
+      );
+      await filteredPage.close();
+    },
+  );
   const staticNavigation = await browser.newContext({
     javaScriptEnabled: false,
   });
@@ -249,18 +379,20 @@ test('production inbox displays and updates isolated saved reviews', {
   await staticNavigation.close();
   await page.reload();
   await page.getByRole('link', { name: /Second test engineer/ }).click();
-  await expect(page).toHaveURL(`${base}/2`);
+  await expect(page).toHaveURL(`${base}/2?status=active`);
   await expect(
     page.getByRole('heading', { name: 'Second test engineer' }),
   ).toBeVisible();
   await page.getByLabel('Find an evaluation').fill('Production test engineer');
-  await expect(page).toHaveURL(`${base}/1`);
+  await expect(page).toHaveURL(
+    `${base}/1?q=Production+test+engineer&status=active`,
+  );
   await page.getByLabel('Find an evaluation').clear();
   await page.getByRole('link', { name: /Second test engineer/ }).click();
   await page.getByRole('link', { name: /Production test engineer/ }).click();
-  await expect(page).toHaveURL(`${base}/1`);
+  await expect(page).toHaveURL(`${base}/1?status=active`);
   await page.goBack();
-  await expect(page).toHaveURL(`${base}/2`);
+  await expect(page).toHaveURL(`${base}/2?status=active`);
   await expect(
     page.getByRole('heading', { name: 'Second test engineer' }),
   ).toBeVisible();
