@@ -367,6 +367,22 @@ test('queue dispatch, recovery and process lifecycle', {
       const task = await f.google.enqueue();
       await f.idle();
       assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
+      assert.deepEqual(
+        f.store.notifications().map(({ kind, source, target, partial }) => ({
+          kind,
+          source,
+          target,
+          partial,
+        })),
+        [
+          {
+            kind: 'search_failed',
+            source: 'google',
+            target: 'greenhouse',
+            partial: true,
+          },
+        ],
+      );
       assert.match((await f.google.queue.getJob(task.id)).failedReason, /503/);
       assert.equal(
         f.requests.filter(({ url }) => url.hostname === 'api.autom.dev').length,
@@ -895,6 +911,18 @@ test('queue dispatch, recovery and process lifecycle', {
       await until(() => assessmentStarted);
       await until(() => f.queues.stale.getJobScheduler('daily-stale-check'));
       await until(() => observer.getJob(2)?.listing_text != null);
+      await until(
+        () =>
+          observer
+            .heartbeats()
+            .some(
+              (heartbeat) =>
+                heartbeat.role === 'workers' &&
+                heartbeat.ready &&
+                heartbeat.redisReady,
+            ),
+        'workers heartbeat',
+      );
       process.emit('SIGTERM');
       await delay(30);
       assert.equal(stopped, false);
@@ -1219,6 +1247,75 @@ test('queue dispatch, recovery and process lifecycle', {
       assert.equal(f.output[1].added, 0);
       assert.equal(f.output[1].pending, 0);
       assert.equal(f.output[1].failure_count, 0);
+    },
+  );
+
+  await t.test(
+    'scheduler reports readiness independently of its cron ticks',
+    async (t) => {
+      const f = fixture(t);
+      const running = main(['scheduler'], {
+        createDiscoveryQueue: async (source) =>
+          new DiscoveryQueue(source, redisUrl, f.google.prefix),
+        loadProfile: async () => profile,
+        createStore: async () => new SqliteStore(f.path),
+      });
+      try {
+        await until(
+          () =>
+            f.store
+              .heartbeats()
+              .some(
+                (heartbeat) =>
+                  heartbeat.role === 'scheduler' &&
+                  heartbeat.ready &&
+                  heartbeat.redisReady,
+              ),
+          'scheduler heartbeat',
+        );
+      } finally {
+        process.emit('SIGTERM');
+        assert.equal(await running, 0);
+      }
+    },
+  );
+
+  await t.test(
+    'scheduler records failed submissions without stopping',
+    async (t) => {
+      const f = fixture(t);
+      const previous = process.env.GOOGLE_CRON;
+      process.env.GOOGLE_CRON = '* * * * * *';
+      t.after(() => {
+        if (previous === undefined) delete process.env.GOOGLE_CRON;
+        else process.env.GOOGLE_CRON = previous;
+      });
+      const running = main(['scheduler'], {
+        createDiscoveryQueue: async (target) => {
+          const queue = new DiscoveryQueue(target, redisUrl, f.google.prefix);
+          if (target === 'greenhouse') queue.queue.jobsOpts.sizeLimit = 1;
+          return queue;
+        },
+        loadProfile: async () => profile,
+        createStore: async () => new SqliteStore(f.path),
+      });
+      try {
+        await until(
+          () =>
+            f.store
+              .notifications()
+              .some(
+                (item) =>
+                  item.kind === 'scheduler_enqueue_failed' &&
+                  item.target === 'greenhouse',
+              ),
+          'scheduler failure notification',
+        );
+        assert.ok(f.output.some((event) => event.event === 'scheduler_ready'));
+      } finally {
+        process.emit('SIGTERM');
+        assert.equal(await running, 0);
+      }
     },
   );
 

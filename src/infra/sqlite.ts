@@ -20,6 +20,24 @@ import {
   type StaleCheckClaim,
 } from '../core/stale-check.ts';
 
+const NotificationInputSchema = v.object({
+  kind: v.picklist(['search_failed', 'scheduler_enqueue_failed']),
+  source: v.picklist(['google', 'freehire']),
+  target: v.pipe(v.string(), v.regex(/^[a-z0-9-]{1,40}$/)),
+  partial: v.boolean(),
+  createdAt: v.pipe(v.string(), v.isoTimestamp()),
+});
+type NotificationInput = v.InferOutput<typeof NotificationInputSchema>;
+const NotificationRowSchema = v.object({
+  id: v.number(),
+  kind: NotificationInputSchema.entries.kind,
+  source: NotificationInputSchema.entries.source,
+  target: NotificationInputSchema.entries.target,
+  partial: v.picklist([0, 1]),
+  createdAt: NotificationInputSchema.entries.createdAt,
+  read: v.picklist([0, 1]),
+});
+
 function needsJobsMigration(schema: string): boolean {
   const eligibility = schema.match(/\beligibility\s+IN\s*\(([^)]+)\)/i)?.[1];
   const status = schema.match(/\bstatus\s+IN\s*\(([^)]+)\)/i)?.[1];
@@ -213,6 +231,22 @@ export class SqliteStore {
         version INTEGER NOT NULL,
         report TEXT NOT NULL
       )`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS operational_notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK(kind IN ('search_failed','scheduler_enqueue_failed')),
+        source TEXT NOT NULL CHECK(source IN ('google','freehire')),
+        target TEXT NOT NULL,
+        partial INTEGER NOT NULL CHECK(partial IN (0,1)),
+        created_at TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0 CHECK(is_read IN (0,1))
+      )`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS operational_heartbeats (
+        role TEXT PRIMARY KEY CHECK(role IN ('workers','scheduler')),
+        updated_at INTEGER NOT NULL,
+        ready INTEGER NOT NULL CHECK(ready IN (0,1)),
+        redis_ready INTEGER NOT NULL CHECK(redis_ready IN (0,1))
+      )`);
+      this.migrateHeartbeatReadiness();
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS stale_sweep (
           singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -251,6 +285,19 @@ export class SqliteStore {
       this.db.close();
       throw error;
     }
+  }
+
+  private migrateHeartbeatReadiness(): void {
+    if (
+      this.db
+        .prepare('PRAGMA table_info(operational_heartbeats)')
+        .all()
+        .some((column) => column.name === 'ready')
+    )
+      return;
+    this.db.exec(
+      'ALTER TABLE operational_heartbeats ADD COLUMN ready INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1))',
+    );
   }
 
   private backfillPostingDates(): void {
@@ -901,6 +948,94 @@ export class SqliteStore {
       this.db.prepare('UPDATE jobs SET status=? WHERE id=?').run(status, key)
         .changes,
     );
+  }
+
+  recordHeartbeat(
+    role: 'workers' | 'scheduler',
+    now: number,
+    ready: boolean,
+    redisReady: boolean,
+  ): void {
+    if (
+      !['workers', 'scheduler'].includes(role) ||
+      !Number.isSafeInteger(now) ||
+      now < 0 ||
+      typeof ready !== 'boolean' ||
+      typeof redisReady !== 'boolean'
+    )
+      throw new Error('Invalid operational heartbeat');
+    this.db
+      .prepare(`INSERT INTO operational_heartbeats(role,updated_at,ready,redis_ready)
+      VALUES(?,?,?,?) ON CONFLICT(role) DO UPDATE SET
+      updated_at=excluded.updated_at,ready=excluded.ready,redis_ready=excluded.redis_ready`)
+      .run(role, now, Number(ready), Number(redisReady));
+  }
+
+  heartbeats() {
+    const schema = v.object({
+      role: v.picklist(['workers', 'scheduler']),
+      updatedAt: v.number(),
+      ready: v.picklist([0, 1]),
+      redisReady: v.picklist([0, 1]),
+    });
+    return this.db
+      .prepare(`SELECT role,updated_at AS updatedAt,ready,redis_ready AS redisReady
+      FROM operational_heartbeats ORDER BY role`)
+      .all()
+      .map((row) => {
+        const heartbeat = v.parse(schema, row);
+        return {
+          ...heartbeat,
+          ready: Boolean(heartbeat.ready),
+          redisReady: Boolean(heartbeat.redisReady),
+        };
+      });
+  }
+
+  addNotification(input: NotificationInput): number {
+    const notification = v.parse(NotificationInputSchema, input);
+    const result = this.db
+      .prepare(`INSERT INTO operational_notifications
+      (kind,source,target,partial,created_at) VALUES (?,?,?,?,?)`)
+      .run(
+        notification.kind,
+        notification.source,
+        notification.target,
+        Number(notification.partial),
+        notification.createdAt,
+      );
+    return Number(result.lastInsertRowid);
+  }
+
+  notifications() {
+    return this.db
+      .prepare(`SELECT id,kind,source,target,partial,created_at AS createdAt,
+      is_read AS read FROM operational_notifications ORDER BY id DESC`)
+      .all()
+      .map((row) => {
+        const notification = v.parse(NotificationRowSchema, row);
+        return {
+          ...notification,
+          partial: Boolean(notification.partial),
+          read: Boolean(notification.read),
+        };
+      });
+  }
+
+  markNotificationsRead(boundary: number): void {
+    if (!Number.isSafeInteger(boundary) || boundary < 0)
+      throw new Error('Invalid notification boundary');
+    this.db
+      .prepare('UPDATE operational_notifications SET is_read=1 WHERE id<=?')
+      .run(boundary);
+  }
+
+  clearNotifications(boundary: number): void {
+    if (!Number.isSafeInteger(boundary) || boundary < 0)
+      throw new Error('Invalid notification boundary');
+    this.db
+      .prepare('DELETE FROM operational_notifications WHERE id<=?')
+      .run(boundary);
   }
 
   close(): void {

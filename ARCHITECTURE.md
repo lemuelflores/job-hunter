@@ -55,7 +55,7 @@ search snippets or Freehire descriptions, which may be truncated.
 | `src/core/` | Provider-independent listings, decisions, and stages. Start with `listing.ts` and `stages.ts`. Imports no outer layer. |
 | `src/integrations/` | External capabilities: `search/`, `ats/`, `llm/`, and Firecrawl. Owns HTTP contracts, validation, rendering, and provider-specific policy; imports no workflow, storage, queue, or entrypoint code. |
 | `src/workflow/` | Application operations: discovery, crawl, assessment, manual backfill, and review orchestration. Owns readiness checks, checkpoint reuse, persistence, and downstream handoff. |
-| `src/infra/` | `sqlite.ts` owns schema, migrations, transactions, and stage transitions. `bullmq.ts` owns delivery, retries, failure reconciliation, and recovery. `candidate-documents.ts` loads the private CV and profile. |
+| `src/infra/` | `sqlite.ts` owns schema, migrations, transactions, stage transitions, operational heartbeats, and notification persistence. `bullmq.ts` owns delivery, retries, failure reconciliation, and recovery. `candidate-documents.ts` loads the private CV and profile. |
 | `src/entrypoints/` | `compose.ts` assembles the ATS registry and lazy concrete dependencies. CLI, scheduler, and worker adapters own process wiring and lifecycle, not business logic. |
 | `src/app/` | Next.js React inbox, Node route handlers, request validation, and the mapping from saved data to browser-safe results. `src/proxy.ts` enforces local Host checks. |
 
@@ -125,6 +125,14 @@ never receives candidate documents or saved listing text as raw inputs.
 - **Partial discovery is useful:** successful pages are saved and dispatched
   before reporting a later-page failure. Discovery runs are not automatically
   retried as a whole, because repeating paid searches has a cost.
+- **Operational reporting is best-effort:** workers and scheduler persist
+  heartbeats and structured search-failure notifications in SQLite. Heartbeats
+  distinguish process readiness from Redis connectivity, not successful work;
+  missing reports cannot distinguish a stopped process from failed reporting.
+  The web process also checks Redis directly with a bounded connection attempt,
+  independently of those heartbeats.
+  A SQLite outage can prevent durable notification recording. Reporting errors
+  must not change discovery or scheduling outcomes.
 - **Stale checks are fenced:** SQLite persists sweep progress, pacing and provider
   cooldowns independently of queue delivery. Late results cannot overwrite a
   later claim or review decision.

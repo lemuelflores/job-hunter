@@ -20,6 +20,7 @@ import {
   createGoogleSearch,
   type GoogleAts,
 } from './compose.ts';
+import { reportDiscovery } from './operational-report.ts';
 
 function startDiscoveryWorker(
   queue: DiscoveryQueue,
@@ -43,13 +44,20 @@ export function startGoogleWorker(
   ats: GoogleAts,
 ) {
   return startDiscoveryWorker(queue, () =>
-    discoverGoogleJobs(
+    reportDiscovery(
       store,
+      'google',
+      ats,
       createGoogleSearch(profile.google, ats),
-      async (stage, id) => {
-        await queues.enqueue(stage, id);
-      },
-      (id) => queues.syncFailures(store, id),
+      (search) =>
+        discoverGoogleJobs(
+          store,
+          search,
+          async (stage, id) => {
+            await queues.enqueue(stage, id);
+          },
+          (id) => queues.syncFailures(store, id),
+        ),
     ),
   );
 }
@@ -61,13 +69,20 @@ export function startFreehireWorker(
   config: FreehireConfig,
 ) {
   return startDiscoveryWorker(queue, () =>
-    discoverFreehireJobs(
+    reportDiscovery(
       store,
+      'freehire',
+      'freehire',
       createFreehireSearch(config),
-      async (stage, id) => {
-        await queues.enqueue(stage, id);
-      },
-      (id) => queues.syncFailures(store, id),
+      (search) =>
+        discoverFreehireJobs(
+          store,
+          search,
+          async (stage, id) => {
+            await queues.enqueue(stage, id);
+          },
+          (id) => queues.syncFailures(store, id),
+        ),
     ),
   );
 }

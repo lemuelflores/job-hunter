@@ -32,6 +32,8 @@ import { backfillAssessments } from '../workflow/backfill-assessments.ts';
 import { type CrawlExtractors, extractListing } from '../workflow/crawl.ts';
 import { reviewJobs } from '../workflow/review-jobs.ts';
 import { cliDependencies, GOOGLE_ATS, type GoogleAts } from './compose.ts';
+import { startHeartbeat } from './heartbeat.ts';
+import { reportNotification } from './operational-report.ts';
 import type { DiscoverySchedules } from './scheduler.ts';
 
 const stageArg = {
@@ -330,11 +332,42 @@ export async function main(
         const google: DiscoveryQueue[] = [];
         if (profile.google.enabled)
           for (const ats of GOOGLE_ATS) google.push(await discoveryQueue(ats));
+        const freehire = profile.freehire.enabled
+          ? await discoveryQueue('freehire')
+          : undefined;
+        let schedulerStore: Promise<SqliteStore> | undefined;
+        const schedulerDatabase = () => {
+          schedulerStore ??= database().catch((error) => {
+            schedulerStore = undefined;
+            throw error;
+          });
+          return schedulerStore;
+        };
         await deps.startDiscoveryScheduler({
+          onEnqueueFailure: async (source, target) => {
+            try {
+              reportNotification(
+                await schedulerDatabase(),
+                'scheduler_enqueue_failed',
+                source,
+                target,
+                false,
+              );
+            } catch (error) {
+              console.error('[notifications] Cannot open database:', error);
+            }
+          },
+          onStarted: (isReady) =>
+            startHeartbeat(
+              'scheduler',
+              schedulerDatabase,
+              [...google, ...(freehire ? [freehire] : [])].map(
+                (queue) => queue.queue.getBackend().client,
+              ),
+              isReady,
+            ),
           google: profile.google.enabled ? google : undefined,
-          freehire: profile.freehire.enabled
-            ? await discoveryQueue('freehire')
-            : undefined,
+          freehire,
         });
       },
     }),
@@ -375,6 +408,7 @@ export async function main(
         const queues = await reviewQueues();
         const signal = processingSignal();
         const workers: Worker[] = [];
+        let stopHeartbeat: (() => Promise<void>) | undefined;
         try {
           if (profile.google.enabled)
             for (const ats of GOOGLE_ATS)
@@ -408,6 +442,20 @@ export async function main(
           workers.push(
             await queues.startStaleWorker(store, deps.createCrawlExtractors()),
           );
+          stopHeartbeat = startHeartbeat(
+            'workers',
+            async () => store,
+            workers.flatMap((worker) => {
+              const backend = worker.getBackend();
+              return backend.blockingClient
+                ? [backend.client, backend.blockingClient]
+                : [backend.client];
+            }),
+            () =>
+              workers.every(
+                (worker) => worker.isRunning() && !worker.isPaused(),
+              ),
+          );
           console.info(
             `[workers] Started ${Object.keys(discoveryQueues).join(', ')} discovery; ${STAGES.join(', ')}, stale-check consumers`,
           );
@@ -416,6 +464,7 @@ export async function main(
               signal.addEventListener('abort', () => resolve(), { once: true }),
             );
         } finally {
+          await stopHeartbeat?.();
           await Promise.all(workers.map((worker) => worker.close()));
           console.info('[workers] Stopped');
         }

@@ -32,6 +32,7 @@ interface ReviewInboxProps {
   onStatusChange: (id: number, status: ReviewStatus) => Promise<void>;
   onRetry: (id: number) => Promise<void>;
   addControl?: ReactNode;
+  alertContent?: ReactNode;
   now?: number;
   selectedId?: number | null;
   search: string;
@@ -59,6 +60,7 @@ export function ReviewScreen({
   onSearchChange,
   onSelect,
   addControl,
+  alertContent,
 }: {
   state: ReviewLoadState;
   onStatusChange: ReviewInboxProps['onStatusChange'];
@@ -74,6 +76,7 @@ export function ReviewScreen({
     search?: string,
   ) => void;
   addControl?: ReactNode;
+  alertContent?: ReactNode;
 }) {
   if (state.status === 'loading')
     return (
@@ -98,6 +101,7 @@ export function ReviewScreen({
       onStatusChange={onStatusChange}
       onRetry={onRetry}
       addControl={addControl}
+      alertContent={alertContent}
       now={now}
       selectedId={selectedId}
       search={search}
@@ -627,6 +631,7 @@ export function ReviewInbox({
   onSearchChange,
   onSelect,
   addControl,
+  alertContent,
 }: ReviewInboxProps) {
   const defaultStatus =
     listings.find((item) => item.id === selectedId)?.reviewStatus ?? 'active';
@@ -680,6 +685,7 @@ export function ReviewInbox({
         <h1 className="review__title">Job Hunter</h1>
         {addControl}
       </header>
+      {alertContent}
       <div className="review__columns">
         <aside className="inbox" aria-label="Evaluations">
           <div className="inbox__header">

@@ -8,12 +8,14 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium, expect } from '@playwright/test';
 import { SqliteStore } from '../src/infra/sqlite.ts';
+import { redisServer } from './fixtures/redis-server.mjs';
 import { assessment, result } from './fixtures/workflow.mjs';
 
 test('production inbox displays and updates isolated saved reviews', {
   timeout: 30000,
 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'job-hunter-next-'));
+  const redis = await redisServer(t);
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, 'jobs.sqlite');
   const store = new SqliteStore(path);
@@ -60,6 +62,7 @@ test('production inbox displays and updates isolated saved reviews', {
         ...process.env,
         JOB_HUNTER_DB_PATH: path,
         JOB_HUNTER_WEB_PORT: String(port),
+        REDIS_URL: redis.url,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -105,6 +108,187 @@ test('production inbox displays and updates isolated saved reviews', {
   await noJavaScript.close();
   const page = await browser.newPage();
   await page.goto(base);
+  await t.test(
+    'notification history and new failures stay distinct',
+    async () => {
+      const database = new SqliteStore(path);
+      database.addNotification({
+        kind: 'search_failed',
+        source: 'google',
+        target: 'ashby',
+        partial: true,
+        createdAt: new Date().toISOString(),
+      });
+      database.close();
+      const notificationsPage = await browser.newPage();
+      await notificationsPage.goto(base);
+      const bell = notificationsPage.getByRole('button', {
+        name: /Notifications, 1 unread/,
+      });
+      await expect(bell).toBeVisible();
+      await expect(
+        notificationsPage.locator('.notification-toast'),
+      ).toHaveCount(0);
+      await bell.click();
+      await expect(
+        notificationsPage.getByText(
+          'Google (ashby) search failed. Some results were saved.',
+        ),
+      ).toBeVisible();
+      await expect(
+        notificationsPage.getByRole('button', {
+          name: 'Notifications',
+          exact: true,
+        }),
+      ).toBeVisible();
+      await notificationsPage
+        .getByRole('button', { name: 'Clear all' })
+        .click();
+      await expect(
+        notificationsPage.getByText('No notifications.'),
+      ).toBeVisible();
+      await notificationsPage.keyboard.press('Escape');
+      const next = new SqliteStore(path);
+      next.addNotification({
+        kind: 'search_failed',
+        source: 'freehire',
+        target: 'freehire',
+        partial: false,
+        createdAt: new Date().toISOString(),
+      });
+      next.close();
+      await expect(notificationsPage.locator('.notification-toast')).toHaveText(
+        'Freehire search failed.',
+        { timeout: 10_000 },
+      );
+      await notificationsPage.reload();
+      await expect(
+        notificationsPage.getByRole('button', {
+          name: /Notifications, 1 unread/,
+        }),
+      ).toBeVisible();
+      await expect(
+        notificationsPage.locator('.notification-toast'),
+      ).toHaveCount(0);
+      await notificationsPage.close();
+    },
+  );
+  await t.test('health alerts clear after process recovery', async () => {
+    const database = new SqliteStore(path);
+    database.recordHeartbeat('workers', Date.now(), false, true);
+    database.recordHeartbeat('scheduler', Date.now(), false, true);
+    const healthPage = await browser.newPage();
+    await healthPage.goto(base);
+    await expect(healthPage.locator('.operational-alert')).toHaveText([
+      'Scheduler is not ready or has not reported recently. Check the process.',
+      'Workers are not ready or have not reported recently. Check the process.',
+    ]);
+    database.recordHeartbeat('workers', Date.now(), true, true);
+    database.recordHeartbeat('scheduler', Date.now(), true, true);
+    const [healthResponse] = await Promise.all([
+      healthPage.waitForResponse(
+        (response) => response.url().endsWith('/api/inbox') && response.ok(),
+      ),
+      healthPage.reload(),
+    ]);
+    const health = (await healthResponse.json()).health;
+    assert.equal(health.workers, 'ready');
+    assert.equal(health.scheduler, 'ready');
+    await expect(healthPage.locator('.operational-alert')).toHaveCount(0);
+    database.close();
+    await healthPage.close();
+  });
+  await t.test('a Redis outage shows one actionable alert', async () => {
+    const database = new SqliteStore(path);
+    database.recordHeartbeat('workers', Date.now() - 60_000, true, true);
+    database.recordHeartbeat('scheduler', Date.now() - 60_000, true, true);
+    redis.setAvailable(false);
+    const healthPage = await browser.newPage();
+    await healthPage.goto(base);
+    await expect(healthPage.locator('.operational-alert')).toHaveText([
+      'Redis is unavailable or not ready. Check the Redis connection; workers and the scheduler cannot operate normally until it recovers.',
+    ]);
+    database.recordHeartbeat('workers', Date.now(), true, true);
+    database.recordHeartbeat('scheduler', Date.now(), true, true);
+    redis.setAvailable(true);
+    await healthPage.reload();
+    await expect(healthPage.locator('.operational-alert')).toHaveCount(0);
+    database.close();
+    await healthPage.close();
+  });
+  await t.test(
+    'unknown service health does not produce a generic alert',
+    async () => {
+      const healthPage = await browser.newPage();
+      await healthPage.route('**/api/inbox?*', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.health = {
+          redis: 'unknown',
+          scheduler: 'unavailable',
+          workers: 'unavailable',
+        };
+        await route.fulfill({ response, json: body });
+      });
+      await healthPage.goto(base);
+      await expect(healthPage.locator('.operational-alert')).toHaveText([
+        'Scheduler is not ready or has not reported recently. Check the process.',
+        'Workers are not ready or have not reported recently. Check the process.',
+      ]);
+      await healthPage.close();
+    },
+  );
+  await t.test(
+    'notification reads and snapshot clears reconcile across tabs',
+    async () => {
+      const database = new SqliteStore(path);
+      database.clearNotifications(Number.MAX_SAFE_INTEGER);
+      const input = {
+        kind: 'search_failed',
+        source: 'google',
+        target: 'ashby',
+        partial: false,
+        createdAt: new Date().toISOString(),
+      };
+      database.addNotification(input);
+      const first = await browser.newPage();
+      const second = await browser.newPage();
+      await first.goto(base);
+      await second.goto(base);
+      await expect(
+        first.getByRole('button', { name: /Notifications, 1 unread/ }),
+      ).toBeVisible();
+      await expect(
+        second.getByRole('button', { name: /Notifications, 1 unread/ }),
+      ).toBeVisible();
+      await first
+        .getByRole('button', { name: /Notifications, 1 unread/ })
+        .click();
+      await expect(
+        first.getByRole('button', { name: 'Notifications', exact: true }),
+      ).toBeVisible();
+      await second.reload();
+      await expect(
+        second.getByRole('button', { name: 'Notifications', exact: true }),
+      ).toBeVisible();
+      database.addNotification({ ...input, target: 'greenhouse' });
+      await first.getByRole('button', { name: 'Clear all' }).click();
+      await expect(
+        first.getByRole('button', { name: /Notifications, 1 unread/ }),
+      ).toBeVisible();
+      await second.reload();
+      await expect(
+        second.getByRole('button', { name: /Notifications, 1 unread/ }),
+      ).toBeVisible();
+      assert.deepEqual(
+        database.notifications().map((item) => item.target),
+        ['greenhouse'],
+      );
+      database.close();
+      await first.close();
+      await second.close();
+    },
+  );
   await t.test('manual URL dialog submits and reports success', async () => {
     await page.route('**/api/inbox/add', async (route) => {
       assert.deepEqual(route.request().postDataJSON(), {
@@ -415,6 +599,10 @@ test('production inbox displays and updates isolated saved reviews', {
       await expect(refreshPage.locator('p[role="alert"]')).toHaveText(
         'Could not refresh listings. Retrying…',
       );
+      await expect(refreshPage.locator('.operational-alert')).toHaveText([
+        'Could not refresh listings. Retrying…',
+        'Service health cannot be checked.',
+      ]);
       await expect(
         refreshPage.getByRole('heading', { name: 'Production test engineer' }),
       ).toBeVisible();

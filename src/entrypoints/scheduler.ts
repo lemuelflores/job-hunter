@@ -7,6 +7,11 @@ export interface DiscoverySchedules {
   freehire?: DiscoveryQueue;
   googleCron?: string;
   freehireCron?: string;
+  onEnqueueFailure?: (
+    source: 'google' | 'freehire',
+    target: string,
+  ) => Promise<void>;
+  onStarted?: (isReady: () => boolean) => () => Promise<void>;
 }
 
 export async function startDiscoveryScheduler(
@@ -21,6 +26,7 @@ export async function startDiscoveryScheduler(
   if (options.freehire && !cron.validate(freehireCron))
     throw new Error('Invalid FREEHIRE_CRON schedule');
   const tasks: ScheduledTask[] = [];
+  let stopHeartbeat: (() => Promise<void>) | undefined;
   const active = new Set<Promise<void>>();
   const stopController = new AbortController();
   const stop = () => stopController.abort();
@@ -52,7 +58,7 @@ export async function startDiscoveryScheduler(
                 delivery_id: task.id,
               });
             },
-            (error) => {
+            async (error) => {
               deliveryEvent({
                 event: 'scheduler_enqueue_finished',
                 ...identity,
@@ -61,6 +67,14 @@ export async function startDiscoveryScheduler(
                 recovery: 'next_scheduled_tick',
                 error: diagnosticError(error),
               });
+              try {
+                await options.onEnqueueFailure?.(queue.source, queue.target);
+              } catch (reportError) {
+                console.error(
+                  '[notifications] Could not report scheduled search failure:',
+                  reportError,
+                );
+              }
             },
           );
           active.add(work);
@@ -88,6 +102,12 @@ export async function startDiscoveryScheduler(
       });
     }
     if (!tasks.length) throw new Error('No discovery sources enabled');
+    stopHeartbeat = options.onStarted?.(() =>
+      tasks.every(
+        (task) =>
+          task.getStatus() !== 'stopped' && task.getStatus() !== 'destroyed',
+      ),
+    );
     deliveryEvent({ event: 'scheduler_ready', source_count: tasks.length });
     if (!stopController.signal.aborted)
       await new Promise<void>((done) =>
@@ -98,6 +118,7 @@ export async function startDiscoveryScheduler(
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    await stopHeartbeat?.();
     deliveryEvent({
       event: 'scheduler_draining',
       active_enqueues: active.size,

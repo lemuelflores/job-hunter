@@ -1,5 +1,7 @@
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ReviewQueues } from '../../../../infra/bullmq.ts';
+import { checkRedisHealth } from '../../../../infra/redis-health.ts';
 import { SqliteStore } from '../../../../infra/sqlite.ts';
 import { createInboxHandler } from '../../../inbox-api.ts';
 import { validLocalHost, webPort } from '../../../local-access.ts';
@@ -18,6 +20,13 @@ async function handle(request: Request): Promise<Response> {
     return await createInboxHandler({
       store,
       port,
+      redisHealth: checkRedisHealth,
+      schedulerExpected: async () => {
+        const url = pathToFileURL(resolve('src/infra/config.ts')).href;
+        const { loadProfile } = await import(/* turbopackIgnore: true */ url);
+        const profile = await loadProfile();
+        return profile.google.enabled || profile.freehire.enabled;
+      },
       enqueue: async (stage, id) => {
         const queues = new ReviewQueues();
         try {

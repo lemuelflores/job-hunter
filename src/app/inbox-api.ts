@@ -7,7 +7,10 @@ import {
   InvalidListingUrl,
 } from '../workflow/add-manual-listing.ts';
 import { validLocalHost } from './local-access.ts';
+import { operationalHealth } from './operational-health.ts';
 import { listInbox } from './review-data.ts';
+
+const startedAt = Date.now();
 
 const id = v.pipe(
   v.number(),
@@ -55,6 +58,8 @@ interface InboxDependencies {
   port: number;
   retry(stage: Stage, id: number): Promise<void>;
   enqueue(stage: Stage, id: number): Promise<void>;
+  schedulerExpected?(): Promise<boolean>;
+  redisHealth(): Promise<'ready' | 'unavailable'>;
 }
 
 function updateStatus(store: SqliteStore, body: unknown): Response {
@@ -91,6 +96,24 @@ async function retryJob(
   return json({ ok: true });
 }
 
+function updateNotifications(
+  store: SqliteStore,
+  path: string,
+  body: unknown,
+): Response {
+  const parsed = v.safeParse(
+    v.strictObject({
+      boundary: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    }),
+    body,
+  );
+  if (!parsed.success) return json({ error: 'Invalid request payload' }, 400);
+  if (path.endsWith('/read'))
+    store.markNotificationsRead(parsed.output.boundary);
+  else store.clearNotifications(parsed.output.boundary);
+  return json({ ok: true });
+}
+
 async function mutation(
   request: Request,
   path: string,
@@ -109,6 +132,11 @@ async function mutation(
     return json({ error: 'Invalid request body' }, 400);
   }
   if (path === '/api/inbox/status') return updateStatus(deps.store, body);
+  if (
+    path === '/api/inbox/notifications/read' ||
+    path === '/api/inbox/notifications/clear'
+  )
+    return updateNotifications(deps.store, path, body);
   if (path === '/api/inbox/add') {
     const parsed = v.safeParse(v.strictObject({ url: v.string() }), body);
     if (!parsed.success) return json({ error: 'Invalid request payload' }, 400);
@@ -131,19 +159,55 @@ async function mutation(
   return retryJob(deps, body);
 }
 
+function combinedRedisHealth(
+  probe: 'ready' | 'unavailable',
+  reported: 'ready' | 'unavailable' | 'unknown' | 'disabled',
+): 'ready' | 'unavailable' {
+  return probe === 'unavailable' || reported === 'unavailable'
+    ? 'unavailable'
+    : 'ready';
+}
+
 export function createInboxHandler(deps: InboxDependencies) {
   return async (request: Request): Promise<Response> => {
     const host = request.headers.get('host');
     if (!validLocalHost(host, deps.port))
       return json({ error: 'Host is not allowed' }, 403);
     const path = new URL(request.url).pathname;
-    if (request.method === 'GET' && path === '/api/inbox')
-      return json({ listings: listInbox(deps.store) });
+    if (request.method === 'GET' && path === '/api/inbox') {
+      let schedulerExpected: boolean | null = true;
+      try {
+        if (deps.schedulerExpected)
+          schedulerExpected = await deps.schedulerExpected();
+      } catch (error) {
+        console.error('[health] Cannot load discovery configuration:', error);
+        schedulerExpected = null;
+      }
+      const redis = await deps.redisHealth();
+      const health = operationalHealth(
+        deps.store.heartbeats(),
+        Date.now(),
+        startedAt,
+        schedulerExpected,
+      );
+      return json({
+        listings: listInbox(deps.store),
+        notifications: deps.store.notifications(),
+        health: {
+          ...health,
+          redis: combinedRedisHealth(redis, health.redis),
+        },
+      });
+    }
     if (
       request.method !== 'POST' ||
-      !['/api/inbox/status', '/api/inbox/retry', '/api/inbox/add'].includes(
-        path,
-      )
+      ![
+        '/api/inbox/status',
+        '/api/inbox/retry',
+        '/api/inbox/add',
+        '/api/inbox/notifications/read',
+        '/api/inbox/notifications/clear',
+      ].includes(path)
     )
       return json({ error: 'Not found' }, 404);
     return mutation(request, path, deps);

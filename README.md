@@ -49,6 +49,10 @@ a ChatGPT account for authentication. Discovery and assessments may incur costs.
    remain empty if no listings are found. This command requires Freehire to be
    enabled in `discovery.ts`.
 
+The inbox warns about unavailable services and keeps search
+failure notifications until cleared. Notifications are best-effort: a SQLite
+outage can prevent a failure from being recorded.
+
 Your CV, profile, credentials and database are private local data. The inbox is
 for a trusted local user, not public access.
 

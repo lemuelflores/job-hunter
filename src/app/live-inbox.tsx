@@ -7,6 +7,17 @@ import { AssessmentSchema } from '../core/assessment.ts';
 import { REVIEW_STATUSES } from '../core/listing.ts';
 import { AddListingDialog } from './add-listing-dialog.tsx';
 import {
+  HealthAlerts,
+  NotificationBell,
+  notificationMessage,
+} from './operational-alerts.tsx';
+import {
+  type Health,
+  healthSchema,
+  type Notification,
+  notificationSchema,
+} from './operational-contract.ts';
+import {
   type ReviewLoadState,
   ReviewScreen,
   type ReviewStatus,
@@ -32,14 +43,26 @@ const listingSchema = v.object({
   assessment: v.nullable(AssessmentSchema),
   error: v.nullable(v.string()),
 });
-const inboxSchema = v.object({ listings: v.array(listingSchema) });
+const inboxSchema = v.object({
+  listings: v.array(listingSchema),
+  notifications: v.array(notificationSchema),
+  health: healthSchema,
+});
 
 async function fetchInbox(signal: AbortSignal) {
   const response = await fetch('/api/inbox', { signal, cache: 'no-store' });
   if (!response.ok) throw new Error('Could not load listings');
   const result = v.safeParse(inboxSchema, await response.json());
   if (!result.success) throw new Error('Invalid listings response');
-  return result.output.listings;
+  return result.output;
+}
+
+function newNotification(
+  notifications: Notification[],
+  previous: number | null,
+): Notification[] {
+  if (previous === null || document.visibilityState !== 'visible') return [];
+  return notifications.filter((item) => item.id > previous).reverse();
 }
 
 export function LiveInbox({
@@ -57,9 +80,25 @@ export function LiveInbox({
     ? Number(pathname.slice(1))
     : null;
   const [refreshError, setRefreshError] = useState(false);
+  const [health, setHealth] = useState<Health | null>(null);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [toasts, setToasts] = useState<Notification[]>([]);
+  const seen = useRef<number | null>(null);
   const active = useRef(false);
   const request = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applyInbox = useCallback((inbox: v.InferOutput<typeof inboxSchema>) => {
+    const newest = inbox.notifications[0]?.id ?? 0;
+    const arriving = newNotification(inbox.notifications, seen.current);
+    if (arriving.length) setToasts((current) => [...current, ...arriving]);
+    seen.current = Math.max(seen.current ?? 0, newest);
+    setNotifications(inbox.notifications);
+    setHealth(inbox.health);
+    setState({ status: 'ready', listings: inbox.listings });
+    setNow(Date.now());
+    setRefreshError(false);
+  }, []);
 
   const load = useCallback(async () => {
     if (!active.current) return;
@@ -69,13 +108,12 @@ export function LiveInbox({
     request.current = controller;
     const isCurrent = () => active.current && !controller.signal.aborted;
     try {
-      const listings = await fetchInbox(controller.signal);
+      const inbox = await fetchInbox(controller.signal);
       if (!isCurrent()) return;
-      setState({ status: 'ready', listings });
-      setNow(Date.now());
-      setRefreshError(false);
+      applyInbox(inbox);
     } catch {
       if (!isCurrent()) return;
+      seen.current = null;
       setState((current) =>
         current.status === 'ready' ? current : { status: 'error' },
       );
@@ -83,17 +121,29 @@ export function LiveInbox({
     } finally {
       if (isCurrent()) timer.current = setTimeout(() => void load(), 5000);
     }
-  }, []);
+  }, [applyInbox]);
 
   useEffect(() => {
     active.current = true;
     void load();
+    const visibilityChanged = () => {
+      seen.current = null;
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
       active.current = false;
+      document.removeEventListener('visibilitychange', visibilityChanged);
       request.current?.abort();
       if (timer.current) clearTimeout(timer.current);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (!toasts.length) return;
+    const timeout = setTimeout(() => setToasts([]), 6000);
+    return () => clearTimeout(timeout);
+  }, [toasts]);
 
   async function mutate(path: string, body: object, onSuccess?: () => void) {
     request.current?.abort();
@@ -113,38 +163,54 @@ export function LiveInbox({
 
   return (
     <>
-      {refreshError && state.status === 'ready' && (
-        <p role="alert">Could not refresh listings. Retrying…</p>
+      {toasts.length > 0 && (
+        <div className="notification-toast" role="status">
+          {toasts.map((toast) => (
+            <p key={toast.id}>{notificationMessage(toast)}</p>
+          ))}
+        </div>
       )}
       <ReviewScreen
+        alertContent={<HealthAlerts health={health} stale={refreshError} />}
         addControl={
-          <AddListingDialog
-            onAdd={async (url) => {
-              const response = await fetch('/api/inbox/add', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ url }),
-              });
-              const body: unknown = await response.json();
-              const parsed = v.safeParse(
-                v.object({ added: v.boolean() }),
-                body,
-              );
-              if (!response.ok || !parsed.success) {
-                const failure = v.safeParse(
-                  v.object({ error: v.string() }),
+          <div className="review__actions">
+            <NotificationBell
+              notifications={notifications}
+              onRead={(boundary) =>
+                mutate('/api/inbox/notifications/read', { boundary })
+              }
+              onClear={(boundary) =>
+                mutate('/api/inbox/notifications/clear', { boundary })
+              }
+            />
+            <AddListingDialog
+              onAdd={async (url) => {
+                const response = await fetch('/api/inbox/add', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ url }),
+                });
+                const body: unknown = await response.json();
+                const parsed = v.safeParse(
+                  v.object({ added: v.boolean() }),
                   body,
                 );
-                throw new Error(
-                  failure.success
-                    ? failure.output.error
-                    : 'Could not add listing.',
-                );
-              }
-              await load();
-              return parsed.output;
-            }}
-          />
+                if (!response.ok || !parsed.success) {
+                  const failure = v.safeParse(
+                    v.object({ error: v.string() }),
+                    body,
+                  );
+                  throw new Error(
+                    failure.success
+                      ? failure.output.error
+                      : 'Could not add listing.',
+                  );
+                }
+                await load();
+                return parsed.output;
+              }}
+            />
+          </div>
         }
         state={state}
         now={now}
