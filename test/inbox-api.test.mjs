@@ -57,6 +57,48 @@ test('GET returns saved inbox data without listing text', async (t) => {
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
+test('GET returns only listings matching the applied filters', async (t) => {
+  const { handler, store } = setup(t);
+  store.setReviewStatus('2', 'hidden');
+  const body = await (
+    await handler(request('/api/inbox?status=hidden&q=nomatch'))
+  ).json();
+  assert.deepEqual(body.listings, []);
+  assert.equal(body.total, 1);
+});
+
+for (const [name, query, expected] of [
+  ['default active status', '', [1]],
+  ['hidden status', '?status=hidden', [2]],
+  ['case-insensitive search', '?q=eXaMpLe', [1]],
+  ['processing search', '?q=waiting', [2]],
+  ['matching recommendation', '?recommendation=Skip', [1]],
+  [
+    'multiple recommendations',
+    '?recommendation=Apply&recommendation=Skip',
+    [1],
+  ],
+  ['nonmatching recommendation', '?recommendation=Apply', []],
+  ['matching minimum score', '?minScore=2', [1]],
+  ['nonmatching minimum score', '?minScore=2.1', []],
+  [
+    'combined filters',
+    '?status=active&recommendation=Skip&minScore=2&q=engineer',
+    [1],
+  ],
+]) {
+  test(`GET applies ${name}`, async (t) => {
+    const { handler, store } = setup(t);
+    if (name === 'default active status' || name === 'hidden status')
+      store.setReviewStatus('2', 'hidden');
+    const body = await (await handler(request(`/api/inbox${query}`))).json();
+    assert.deepEqual(
+      body.listings.map((item) => item.id),
+      expected,
+    );
+  });
+}
+
 test('notification mutations operate only on the displayed snapshot', async (t) => {
   const { handler, store } = setup(t);
   const input = {
@@ -126,7 +168,9 @@ test('applied status is saved and returned in the inbox', async (t) => {
   );
   assert.equal(response.status, 200);
   assert.equal(store.getJob(1).status, 'applied');
-  const body = await (await handler(request('/api/inbox'))).json();
+  const body = await (
+    await handler(request('/api/inbox?status=applied'))
+  ).json();
   assert.equal(
     body.listings.find((job) => job.id === 1).reviewStatus,
     'applied',

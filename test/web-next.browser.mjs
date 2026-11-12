@@ -187,7 +187,8 @@ test('production inbox displays and updates isolated saved reviews', {
     database.recordHeartbeat('scheduler', Date.now(), true, true);
     const [healthResponse] = await Promise.all([
       healthPage.waitForResponse(
-        (response) => response.url().endsWith('/api/inbox') && response.ok(),
+        (response) =>
+          new URL(response.url()).pathname === '/api/inbox' && response.ok(),
       ),
       healthPage.reload(),
     ]);
@@ -419,6 +420,32 @@ test('production inbox displays and updates isolated saved reviews', {
   updated.saveAssessment(2, assessment);
   updated.close();
   await t.test(
+    'filter changes request only matching listings and can broaden results',
+    async () => {
+      const queryPage = await browser.newPage();
+      await queryPage.goto(`${base}/2?q=Second`);
+      const response = queryPage.waitForResponse((item) => {
+        const url = new URL(item.url());
+        return (
+          url.pathname === '/api/inbox' &&
+          url.searchParams.get('q') === 'Production' &&
+          item.ok()
+        );
+      });
+      await queryPage.getByLabel('Find an evaluation').fill('Production');
+      const body = await (await response).json();
+      assert.deepEqual(
+        body.listings.map((item) => item.id),
+        [1],
+      );
+      assert.equal(body.total, 2);
+      await expect(
+        queryPage.getByRole('link', { name: /Production test engineer/ }),
+      ).toBeVisible();
+      await queryPage.close();
+    },
+  );
+  await t.test(
     'query-string changes filter the inbox without reloading',
     async () => {
       const queryPage = await browser.newPage();
@@ -587,7 +614,7 @@ test('production inbox displays and updates isolated saved reviews', {
       const refreshPage = await browser.newPage();
       await refreshPage.clock.install();
       let reads = 0;
-      await refreshPage.route('**/api/inbox', async (route) => {
+      await refreshPage.route('**/api/inbox?*', async (route) => {
         reads++;
         if (reads === 1) {
           await route.fulfill({ status: 503, body: 'unavailable' });
@@ -617,7 +644,7 @@ test('production inbox displays and updates isolated saved reviews', {
     'malformed refreshes do not replace saved listings with an empty inbox',
     async () => {
       const refreshPage = await browser.newPage();
-      await refreshPage.route('**/api/inbox', (route) =>
+      await refreshPage.route('**/api/inbox?*', (route) =>
         route.fulfill({ json: { listings: 'invalid' } }),
       );
       await refreshPage.goto(`${base}/1`);
@@ -643,7 +670,7 @@ test('production inbox displays and updates isolated saved reviews', {
     const gate = new Promise((resolve) => {
       release = resolve;
     });
-    await refreshPage.route('**/api/inbox', async (route) => {
+    await refreshPage.route('**/api/inbox?*', async (route) => {
       reads++;
       started();
       await gate;
@@ -654,8 +681,8 @@ test('production inbox displays and updates isolated saved reviews', {
     await refreshPage.clock.fastForward(30000);
     assert.equal(reads, 1);
     release();
-    await refreshPage.waitForResponse((response) =>
-      response.url().endsWith('/api/inbox'),
+    await refreshPage.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/inbox',
     );
     await refreshPage.close();
   });
@@ -677,7 +704,7 @@ test('production inbox displays and updates isolated saved reviews', {
         finished = resolve;
       });
       let reads = 0;
-      await refreshPage.route('**/api/inbox', async (route) => {
+      await refreshPage.route('**/api/inbox?*', async (route) => {
         reads++;
         if (reads !== 1) {
           await route.continue();
@@ -717,7 +744,7 @@ test('production inbox displays and updates isolated saved reviews', {
       assert.equal(restored.status, 200);
       const refreshPage = await browser.newPage();
       let reads = 0;
-      await refreshPage.route('**/api/inbox', async (route) => {
+      await refreshPage.route('**/api/inbox?*', async (route) => {
         reads++;
         if (reads === 1) {
           await route.continue();
@@ -726,8 +753,8 @@ test('production inbox displays and updates isolated saved reviews', {
         await route.fulfill({ status: 503, body: 'unavailable' });
       });
       await refreshPage.goto(`${base}/1`);
-      await refreshPage.waitForResponse((response) =>
-        response.url().endsWith('/api/inbox'),
+      await refreshPage.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/inbox',
       );
       await refreshPage
         .getByRole('button', { name: 'Hide', exact: true })

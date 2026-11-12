@@ -45,12 +45,22 @@ const listingSchema = v.object({
 });
 const inboxSchema = v.object({
   listings: v.array(listingSchema),
+  total: v.pipe(v.number(), v.integer(), v.minValue(0)),
   notifications: v.array(notificationSchema),
   health: healthSchema,
 });
 
-async function fetchInbox(signal: AbortSignal) {
-  const response = await fetch('/api/inbox', { signal, cache: 'no-store' });
+async function fetchInbox(
+  signal: AbortSignal,
+  search: string,
+  selectedId: number | null,
+) {
+  const params = new URLSearchParams(search);
+  if (selectedId !== null) params.set('selectedId', String(selectedId));
+  const response = await fetch(`/api/inbox?${params}`, {
+    signal,
+    cache: 'no-store',
+  });
   if (!response.ok) throw new Error('Could not load listings');
   const result = v.safeParse(inboxSchema, await response.json());
   if (!result.success) throw new Error('Invalid listings response');
@@ -95,7 +105,7 @@ export function LiveInbox({
     seen.current = Math.max(seen.current ?? 0, newest);
     setNotifications(inbox.notifications);
     setHealth(inbox.health);
-    setState({ status: 'ready', listings: inbox.listings });
+    setState({ status: 'ready', listings: inbox.listings, total: inbox.total });
     setNow(Date.now());
     setRefreshError(false);
   }, []);
@@ -108,7 +118,7 @@ export function LiveInbox({
     request.current = controller;
     const isCurrent = () => active.current && !controller.signal.aborted;
     try {
-      const inbox = await fetchInbox(controller.signal);
+      const inbox = await fetchInbox(controller.signal, search, selectedId);
       if (!isCurrent()) return;
       applyInbox(inbox);
     } catch {
@@ -121,7 +131,7 @@ export function LiveInbox({
     } finally {
       if (isCurrent()) timer.current = setTimeout(() => void load(), 5000);
     }
-  }, [applyInbox]);
+  }, [applyInbox, search, selectedId]);
 
   useEffect(() => {
     active.current = true;

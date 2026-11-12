@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { notFound, redirect } from 'next/navigation.js';
 import { SqliteStore } from '../infra/sqlite.ts';
 import { LiveInbox } from './live-inbox.tsx';
-import { listInbox } from './review-data.ts';
+import { filteredInbox } from './review-data.ts';
 import type { ReviewLoadState } from './review-inbox.tsx';
 
 export function InboxPage({
@@ -13,24 +13,24 @@ export function InboxPage({
   query?: string;
 }) {
   let state: ReviewLoadState;
+  let missing = false;
   try {
     const store = new SqliteStore(
       resolve(process.env.JOB_HUNTER_DB_PATH ?? 'jobs.sqlite'),
     );
     try {
-      state = { status: 'ready', listings: listInbox(store) };
+      missing = id !== null && !store.getJob(id);
+      state = {
+        status: 'ready',
+        ...filteredInbox(store, new URLSearchParams(query), id),
+      };
     } finally {
       store.close();
     }
   } catch {
     state = { status: 'error' };
   }
-  if (
-    id !== null &&
-    state.status === 'ready' &&
-    !state.listings.some((item) => item.id === id)
-  )
-    notFound();
+  if (missing) notFound();
   if (id === null && state.status === 'ready') {
     const first = state.listings.find((item) => item.reviewStatus === 'active');
     if (first) redirect(`/${first.id}${query ? `?${query}` : ''}`);

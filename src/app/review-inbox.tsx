@@ -3,7 +3,13 @@
 import * as Popover from '@radix-ui/react-popover';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { Assessment } from '../core/assessment.ts';
-import { REVIEW_STATUSES, type ReviewStatus } from '../core/listing.ts';
+import type { ReviewStatus } from '../core/listing.ts';
+import {
+  type InboxFilters,
+  readFilters,
+  recommendations,
+  validScore,
+} from './inbox-filters.ts';
 import { relativeDate } from './relative-date.ts';
 
 export type { ReviewStatus } from '../core/listing.ts';
@@ -29,6 +35,7 @@ export interface ReviewListing {
 
 interface ReviewInboxProps {
   listings: ReviewListing[];
+  total?: number;
   onStatusChange: (id: number, status: ReviewStatus) => Promise<void>;
   onRetry: (id: number) => Promise<void>;
   addControl?: ReactNode;
@@ -47,7 +54,7 @@ interface ReviewInboxProps {
 export type ReviewLoadState =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; listings: ReviewListing[] };
+  | { status: 'ready'; listings: ReviewListing[]; total?: number };
 
 export function ReviewScreen({
   state,
@@ -98,6 +105,7 @@ export function ReviewScreen({
   return (
     <ReviewInbox
       listings={state.listings}
+      total={state.total}
       onStatusChange={onStatusChange}
       onRetry={onRetry}
       addControl={addControl}
@@ -507,33 +515,7 @@ function Report({
   );
 }
 
-interface InboxFilters {
-  query: string;
-  status: ReviewStatus;
-  verdicts: Assessment['verdict'][];
-  minScore: string;
-}
-
-const recommendations = ['Apply', 'Maybe', 'Skip'] as const;
 const FILTER_DEBOUNCE_MS = 300;
-const validScore = (value: string) =>
-  /^(?:[0-4](?:\.\d)?|5(?:\.0)?)$/.test(value) && Number(value) > 0;
-
-function readFilters(
-  params: URLSearchParams,
-  defaultStatus: ReviewStatus,
-): InboxFilters {
-  const status = params.get('status');
-  const score = params.get('minScore') ?? '';
-  return {
-    query: params.get('q') ?? '',
-    status: REVIEW_STATUSES.find((value) => value === status) ?? defaultStatus,
-    verdicts: recommendations.filter((value) =>
-      params.getAll('recommendation').includes(value),
-    ),
-    minScore: validScore(score) ? score : '',
-  };
-}
 
 function filterListings(
   listings: ReviewListing[],
@@ -623,6 +605,7 @@ function SearchInput({
 
 export function ReviewInbox({
   listings,
+  total,
   onStatusChange,
   onRetry,
   now,
@@ -813,9 +796,10 @@ export function ReviewInbox({
             </div>
             <p className="inbox__notice" role="status">
               {filtered.length.toLocaleString('en-US')} of{' '}
-              {listings
-                .filter((item) => item.reviewStatus === status)
-                .length.toLocaleString('en-US')}{' '}
+              {(
+                total ??
+                listings.filter((item) => item.reviewStatus === status).length
+              ).toLocaleString('en-US')}{' '}
               listings
             </p>
           </div>

@@ -8,7 +8,7 @@ import {
 } from '../workflow/add-manual-listing.ts';
 import { validLocalHost } from './local-access.ts';
 import { operationalHealth } from './operational-health.ts';
-import { listInbox } from './review-data.ts';
+import { filteredInbox } from './review-data.ts';
 
 const startedAt = Date.now();
 
@@ -159,6 +159,13 @@ async function mutation(
   return retryJob(deps, body);
 }
 
+function selectedListingId(params: URLSearchParams): number | null {
+  const id = params.get('selectedId');
+  if (!id || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))
+    return null;
+  return Number(id);
+}
+
 function combinedRedisHealth(
   probe: 'ready' | 'unavailable',
   reported: 'ready' | 'unavailable' | 'unknown' | 'disabled',
@@ -183,6 +190,7 @@ export function createInboxHandler(deps: InboxDependencies) {
         console.error('[health] Cannot load discovery configuration:', error);
         schedulerExpected = null;
       }
+      const url = new URL(request.url);
       const redis = await deps.redisHealth();
       const health = operationalHealth(
         deps.store.heartbeats(),
@@ -191,7 +199,11 @@ export function createInboxHandler(deps: InboxDependencies) {
         schedulerExpected,
       );
       return json({
-        listings: listInbox(deps.store),
+        ...filteredInbox(
+          deps.store,
+          url.searchParams,
+          selectedListingId(url.searchParams),
+        ),
         notifications: deps.store.notifications(),
         health: {
           ...health,

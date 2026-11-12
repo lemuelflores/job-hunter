@@ -1,5 +1,6 @@
-import { REVIEW_STATUSES } from '../core/listing.ts';
+import { REVIEW_STATUSES, type ReviewStatus } from '../core/listing.ts';
 import type { SqliteStore } from '../infra/sqlite.ts';
+import { readFilters, validScore } from './inbox-filters.ts';
 import type { ReviewListing } from './review-inbox.tsx';
 
 function processingState(
@@ -15,8 +16,11 @@ function processingState(
   return 'waiting';
 }
 
-export function listInbox(store: SqliteStore): ReviewListing[] {
-  return REVIEW_STATUSES.flatMap((status) =>
+export function listInbox(
+  store: SqliteStore,
+  statuses: readonly ReviewStatus[] = REVIEW_STATUSES,
+): ReviewListing[] {
+  return statuses.flatMap((status) =>
     store.listReviewJobs(status).map((job) => {
       const crawl = job.stages.find((stage) => stage.stage === 'crawl');
       const stage = job.stages.find((stage) => stage.stage === 'assessment');
@@ -52,4 +56,34 @@ export function listInbox(store: SqliteStore): ReviewListing[] {
       };
     }),
   );
+}
+
+export function filteredInbox(
+  store: SqliteStore,
+  params: URLSearchParams,
+  selectedId: number | null = null,
+) {
+  const defaultStatus =
+    selectedId === null
+      ? 'active'
+      : (store.getJob(selectedId)?.status ?? 'active');
+  const filters = readFilters(params, defaultStatus);
+  const all = listInbox(store, [filters.status]);
+  const term = filters.query.trim().toLocaleLowerCase();
+  const listings = all.filter(
+    (item) =>
+      (!filters.verdicts.length ||
+        (item.assessment &&
+          filters.verdicts.includes(item.assessment.verdict))) &&
+      (!validScore(filters.minScore) ||
+        (item.assessment &&
+          item.assessment.score >= Number(filters.minScore))) &&
+      [
+        item.company,
+        item.title,
+        item.processing,
+        item.assessment?.verdict ?? '',
+      ].some((value) => value.toLocaleLowerCase().includes(term)),
+  );
+  return { listings, total: all.length };
 }
