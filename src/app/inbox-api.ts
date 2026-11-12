@@ -6,9 +6,14 @@ import {
   addManualListing,
   InvalidListingUrl,
 } from '../workflow/add-manual-listing.ts';
+import {
+  evaluateOperationalHealth,
+  InboxStreamHub,
+  type InboxStreamOptions,
+} from './inbox-stream.ts';
 import { validLocalHost } from './local-access.ts';
-import { operationalHealth } from './operational-health.ts';
-import { filteredInbox } from './review-data.ts';
+import { type InboxCursor, parseCursor } from './operational-contract.ts';
+import { filteredInbox, getReviewListing } from './review-data.ts';
 
 const startedAt = Date.now();
 
@@ -53,25 +58,54 @@ async function readBody(request: Request): Promise<unknown> {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
-interface InboxDependencies {
+export interface InboxDependencies {
   store: SqliteStore;
   port: number;
   retry(stage: Stage, id: number): Promise<void>;
   enqueue(stage: Stage, id: number): Promise<void>;
   schedulerExpected?(): Promise<boolean>;
   redisHealth(): Promise<'ready' | 'unavailable'>;
+  streamHub?: InboxStreamHub;
+  streamOptions?: Partial<
+    Pick<
+      InboxStreamOptions,
+      | 'now'
+      | 'startedAt'
+      | 'pollIntervalMs'
+      | 'coalesceMs'
+      | 'healthIntervalMs'
+      | 'heartbeatIntervalMs'
+      | 'maxBufferedEvents'
+    >
+  >;
 }
 
-function updateStatus(store: SqliteStore, body: unknown): Response {
+function currentCursor(store: SqliteStore): InboxCursor {
+  const state = store.inboxState();
+  return { epoch: state.epoch, revision: state.revision };
+}
+
+function updateStatus(
+  store: SqliteStore,
+  hub: InboxStreamHub,
+  body: unknown,
+): Response {
   const parsed = v.safeParse(statusBody, body);
   if (!parsed.success) return json({ error: 'Invalid request payload' }, 400);
   if (!store.setReviewStatus(String(parsed.output.id), parsed.output.status))
     return json({ error: 'Job not found' }, 404);
-  return json({ ok: true });
+  const snapshot = store.readSnapshot(() => ({
+    listing: getReviewListing(store, parsed.output.id),
+    totals: store.statusCounts(),
+    cursor: currentCursor(store),
+  }));
+  hub.notify();
+  return json({ ok: true, ...snapshot });
 }
 
 async function retryJob(
   { store, retry }: InboxDependencies,
+  hub: InboxStreamHub,
   body: unknown,
 ): Promise<Response> {
   const parsed = v.safeParse(retryBody, body);
@@ -93,11 +127,18 @@ async function retryJob(
   } catch {
     return json({ error: 'Retry could not be queued' }, 503);
   }
-  return json({ ok: true });
+  const snapshot = store.readSnapshot(() => ({
+    listing: getReviewListing(store, job.id),
+    totals: store.statusCounts(),
+    cursor: currentCursor(store),
+  }));
+  hub.notify();
+  return json({ ok: true, ...snapshot });
 }
 
 function updateNotifications(
   store: SqliteStore,
+  hub: InboxStreamHub,
   path: string,
   body: unknown,
 ): Response {
@@ -111,13 +152,19 @@ function updateNotifications(
   if (path.endsWith('/read'))
     store.markNotificationsRead(parsed.output.boundary);
   else store.clearNotifications(parsed.output.boundary);
-  return json({ ok: true });
+  const snapshot = store.readSnapshot(() => ({
+    notifications: store.notifications(),
+    cursor: currentCursor(store),
+  }));
+  hub.notify();
+  return json({ ok: true, ...snapshot });
 }
 
 async function mutation(
   request: Request,
   path: string,
   deps: InboxDependencies,
+  hub: InboxStreamHub,
 ): Promise<Response> {
   const host = request.headers.get('host');
   const origin = request.headers.get('origin');
@@ -131,19 +178,28 @@ async function mutation(
   } catch {
     return json({ error: 'Invalid request body' }, 400);
   }
-  if (path === '/api/inbox/status') return updateStatus(deps.store, body);
+  if (path === '/api/inbox/status') return updateStatus(deps.store, hub, body);
   if (
     path === '/api/inbox/notifications/read' ||
     path === '/api/inbox/notifications/clear'
   )
-    return updateNotifications(deps.store, path, body);
+    return updateNotifications(deps.store, hub, path, body);
   if (path === '/api/inbox/add') {
     const parsed = v.safeParse(v.strictObject({ url: v.string() }), body);
     if (!parsed.success) return json({ error: 'Invalid request payload' }, 400);
     try {
-      return json(
-        await addManualListing(deps.store, parsed.output.url, deps.enqueue),
+      const outcome = await addManualListing(
+        deps.store,
+        parsed.output.url,
+        deps.enqueue,
       );
+      const snapshot = deps.store.readSnapshot(() => ({
+        listing: getReviewListing(deps.store, outcome.id),
+        totals: deps.store.statusCounts(),
+        cursor: currentCursor(deps.store),
+      }));
+      hub.notify();
+      return json({ ...outcome, ...snapshot });
     } catch (error) {
       if (error instanceof InvalidListingUrl)
         return json({ error: error.message }, 400);
@@ -156,7 +212,7 @@ async function mutation(
       );
     }
   }
-  return retryJob(deps, body);
+  return retryJob(deps, hub, body);
 }
 
 function selectedListingId(params: URLSearchParams): number | null {
@@ -166,49 +222,59 @@ function selectedListingId(params: URLSearchParams): number | null {
   return Number(id);
 }
 
-function combinedRedisHealth(
-  probe: 'ready' | 'unavailable',
-  reported: 'ready' | 'unavailable' | 'unknown' | 'disabled',
-): 'ready' | 'unavailable' {
-  return probe === 'unavailable' || reported === 'unavailable'
-    ? 'unavailable'
-    : 'ready';
+export function requestStreamCursor(request: Request): InboxCursor | null {
+  const lastEventId = parseCursor(request.headers.get('last-event-id'));
+  if (lastEventId) return lastEventId;
+  const params = new URL(request.url).searchParams;
+  const queryCursor = parseCursor(params.get('cursor'));
+  if (queryCursor) return queryCursor;
+  const epoch = params.get('epoch');
+  const revision = params.get('revision');
+  if (epoch && revision) return parseCursor(`${epoch}:${revision}`);
+  return null;
 }
 
 export function createInboxHandler(deps: InboxDependencies) {
+  const hub =
+    deps.streamHub ??
+    new InboxStreamHub({
+      openStore: () => deps.store,
+      closeStoreOnIdle: false,
+      redisHealth: deps.redisHealth,
+      schedulerExpected: deps.schedulerExpected,
+      startedAt,
+      ...deps.streamOptions,
+    });
   return async (request: Request): Promise<Response> => {
     const host = request.headers.get('host');
     if (!validLocalHost(host, deps.port))
       return json({ error: 'Host is not allowed' }, 403);
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (request.method === 'GET' && path === '/api/inbox/stream') {
+      return hub.subscribe(requestStreamCursor(request), request.signal);
+    }
     if (request.method === 'GET' && path === '/api/inbox') {
-      let schedulerExpected: boolean | null = true;
-      try {
-        if (deps.schedulerExpected)
-          schedulerExpected = await deps.schedulerExpected();
-      } catch (error) {
-        console.error('[health] Cannot load discovery configuration:', error);
-        schedulerExpected = null;
-      }
-      const url = new URL(request.url);
-      const redis = await deps.redisHealth();
-      const health = operationalHealth(
-        deps.store.heartbeats(),
-        Date.now(),
-        startedAt,
-        schedulerExpected,
-      );
-      return json({
+      const now = deps.streamOptions?.now
+        ? deps.streamOptions.now()
+        : Date.now();
+      const health = await evaluateOperationalHealth(deps.store, {
+        redisHealth: deps.redisHealth,
+        schedulerExpected: deps.schedulerExpected,
+        now,
+        startedAt: deps.streamOptions?.startedAt ?? startedAt,
+      });
+      const snapshot = deps.store.readSnapshot(() => ({
         ...filteredInbox(
           deps.store,
           url.searchParams,
           selectedListingId(url.searchParams),
         ),
         notifications: deps.store.notifications(),
-        health: {
-          ...health,
-          redis: combinedRedisHealth(redis, health.redis),
-        },
+      }));
+      return json({
+        ...snapshot,
+        health,
       });
     }
     if (
@@ -222,6 +288,6 @@ export function createInboxHandler(deps: InboxDependencies) {
       ].includes(path)
     )
       return json({ error: 'Not found' }, 404);
-    return mutation(request, path, deps);
+    return mutation(request, path, deps, hub);
   };
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import * as v from 'valibot';
 
@@ -81,6 +82,7 @@ function postingDate(value: unknown): string | null {
 
 export class SqliteStore {
   private db: DatabaseSync;
+  private inTx = false;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path, { timeout: 5000 });
@@ -277,7 +279,28 @@ export class SqliteStore {
           INSERT INTO job_status_versions(job_id,version) VALUES(NEW.id,1)
           ON CONFLICT(job_id) DO UPDATE SET version=version+1;
         END;
+        CREATE TABLE IF NOT EXISTS inbox_revision_state (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          epoch TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          notifications_revision INTEGER NOT NULL,
+          heartbeats_revision INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS job_revisions (
+          job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+          revision INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS job_revisions_by_revision ON job_revisions(revision, job_id);
       `);
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO inbox_revision_state(singleton,epoch,revision,notifications_revision,heartbeats_revision)
+          VALUES(1,?,1,1,1)`,
+        )
+        .run(randomUUID());
+      this.db.exec(
+        'INSERT OR IGNORE INTO job_revisions(job_id,revision) SELECT id,1 FROM jobs',
+      );
       this.db.exec('COMMIT');
       this.db.exec('PRAGMA foreign_keys = ON');
     } catch (error) {
@@ -330,58 +353,201 @@ export class SqliteStore {
     }
   }
 
-  saveResults(results: DiscoveredListing[]): number {
-    const insert =
-      this.db.prepare(`INSERT INTO jobs(url,title,company,snippet,query,source,first_seen,last_seen,posted_at,stack_status)
+  private inTransaction<T>(work: () => T): T {
+    if (this.inTx) return work();
+    this.db.exec('BEGIN IMMEDIATE');
+    this.inTx = true;
+    try {
+      const outcome = work();
+      this.db.exec('COMMIT');
+      return outcome;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      this.inTx = false;
+    }
+  }
+
+  readSnapshot<T>(work: () => T): T {
+    if (this.inTx) return work();
+    this.db.exec('BEGIN');
+    this.inTx = true;
+    try {
+      const outcome = work();
+      this.db.exec('COMMIT');
+      return outcome;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      this.inTx = false;
+    }
+  }
+
+  private touchJobRevision(id: number): number {
+    const row = this.db
+      .prepare(
+        'UPDATE inbox_revision_state SET revision=revision+1 WHERE singleton=1 RETURNING revision',
+      )
+      .get();
+    const revision = Number(row?.revision);
+    this.db
+      .prepare(
+        'INSERT INTO job_revisions(job_id,revision) VALUES(?,?) ON CONFLICT(job_id) DO UPDATE SET revision=excluded.revision',
+      )
+      .run(id, revision);
+    return revision;
+  }
+
+  private touchNotificationsRevision(): void {
+    this.db
+      .prepare(
+        'UPDATE inbox_revision_state SET revision=revision+1,notifications_revision=revision+1 WHERE singleton=1',
+      )
+      .run();
+  }
+
+  private touchHeartbeatsRevision(): void {
+    this.db
+      .prepare(
+        'UPDATE inbox_revision_state SET heartbeats_revision=heartbeats_revision+1 WHERE singleton=1',
+      )
+      .run();
+  }
+
+  inboxState(): {
+    epoch: string;
+    revision: number;
+    notificationsRevision: number;
+    heartbeatsRevision: number;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT epoch,revision,notifications_revision AS notificationsRevision,
+        heartbeats_revision AS heartbeatsRevision
+        FROM inbox_revision_state WHERE singleton=1`,
+      )
+      .get();
+    if (!row) throw new Error('Inbox revision state is missing');
+    return {
+      epoch: String(row.epoch),
+      revision: Number(row.revision),
+      notificationsRevision: Number(row.notificationsRevision),
+      heartbeatsRevision: Number(row.heartbeatsRevision),
+    };
+  }
+
+  listingRevision(id: number): number {
+    const row = this.db
+      .prepare('SELECT revision FROM job_revisions WHERE job_id=?')
+      .get(id);
+    return row ? Number(row.revision) : 1;
+  }
+
+  changedListingIds(afterRevision: number): number[] {
+    if (!Number.isSafeInteger(afterRevision) || afterRevision < 0)
+      throw new Error('Invalid revision cursor');
+    return this.db
+      .prepare(
+        'SELECT job_id FROM job_revisions WHERE revision>? ORDER BY revision ASC, job_id ASC',
+      )
+      .all(afterRevision)
+      .map((row) => Number(row.job_id));
+  }
+
+  statusCounts(): Record<ReviewStatus, number> {
+    const counts: Record<ReviewStatus, number> = {
+      active: 0,
+      applied: 0,
+      hidden: 0,
+      rejected: 0,
+      stale: 0,
+    };
+    for (const row of this.db
+      .prepare('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status')
+      .all()) {
+      const status = row.status;
+      if (
+        status === 'active' ||
+        status === 'applied' ||
+        status === 'hidden' ||
+        status === 'rejected' ||
+        status === 'stale'
+      )
+        counts[status] = Number(row.count);
+    }
+    return counts;
+  }
+
+  private saveDiscoveredListing(
+    result: DiscoveredListing,
+    now: string,
+    changedIds: Set<number>,
+  ): boolean {
+    const url = result.url;
+    const posted = postingDate(result.postedAt);
+    const exists = this.db
+      .prepare('SELECT id,posted_at FROM jobs WHERE url=?')
+      .get(url);
+    this.db
+      .prepare(`INSERT INTO jobs(url,title,company,snippet,query,source,first_seen,last_seen,posted_at,stack_status)
       VALUES (?,?,?,?,?,?,?,?,?,'pending') ON CONFLICT(url) DO UPDATE SET last_seen=excluded.last_seen,
-      posted_at=COALESCE(jobs.posted_at,excluded.posted_at)`);
+      posted_at=COALESCE(jobs.posted_at,excluded.posted_at)`)
+      .run(
+        url,
+        (result.title?.trim() ?? '').slice(0, 1000),
+        (result.company?.trim() ?? '').slice(0, 1000),
+        (result.snippet ?? '').slice(0, 5000),
+        result.query,
+        result.source,
+        now,
+        now,
+        posted,
+      );
+    const row =
+      exists ?? this.db.prepare('SELECT id FROM jobs WHERE url=?').get(url);
+    const jobId = Number(row?.id);
+    if (!exists) {
+      for (const stage of STAGES)
+        this.db
+          .prepare(
+            "INSERT INTO job_stages(job_id,stage,state) VALUES (?,?,'pending')",
+          )
+          .run(jobId, stage);
+      changedIds.add(jobId);
+    } else if (exists.posted_at === null && posted !== null) {
+      changedIds.add(jobId);
+    }
+    if (result.listingText !== undefined) {
+      this.validateListingText(result.listingText);
+      const updated = this.db
+        .prepare(`UPDATE jobs SET listing_text=?
+        WHERE url=? AND status='active' AND listing_text IS NULL
+        AND id IN (SELECT job_id FROM job_stages WHERE stage='crawl' AND state='pending') RETURNING id`)
+        .get(result.listingText, url);
+      if (updated) {
+        this.db
+          .prepare(
+            "UPDATE job_stages SET state='complete',error='' WHERE job_id=? AND stage='crawl'",
+          )
+          .run(updated.id);
+        changedIds.add(Number(updated.id));
+      }
+    }
+    return !exists;
+  }
+
+  saveResults(results: DiscoveredListing[]): number {
     let added = 0;
     const now = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const changedIds = new Set<number>();
       for (const result of results) {
-        const url = result.url;
-        const exists = this.db
-          .prepare('SELECT id FROM jobs WHERE url=?')
-          .get(url);
-        insert.run(
-          url,
-          (result.title?.trim() ?? '').slice(0, 1000),
-          (result.company?.trim() ?? '').slice(0, 1000),
-          (result.snippet ?? '').slice(0, 5000),
-          result.query,
-          result.source,
-          now,
-          now,
-          postingDate(result.postedAt),
-        );
-        if (!exists) {
-          const row = this.db
-            .prepare('SELECT id FROM jobs WHERE url=?')
-            .get(url);
-          for (const stage of STAGES)
-            this.db
-              .prepare(
-                "INSERT INTO job_stages(job_id,stage,state) VALUES (?,?,'pending')",
-              )
-              .run(Number(row?.id), stage);
-          added++;
-        }
-        if (result.listingText !== undefined) {
-          this.validateListingText(result.listingText);
-          const row = this.db
-            .prepare(`UPDATE jobs SET listing_text=?
-            WHERE url=? AND status='active' AND listing_text IS NULL
-            AND id IN (SELECT job_id FROM job_stages WHERE stage='crawl' AND state='pending') RETURNING id`)
-            .get(result.listingText, url);
-          if (row)
-            this.db
-              .prepare(
-                "UPDATE job_stages SET state='complete',error='' WHERE job_id=? AND stage='crawl'",
-              )
-              .run(row.id);
-        }
+        if (this.saveDiscoveredListing(result, now, changedIds)) added++;
       }
+      for (const id of changedIds) this.touchJobRevision(id);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -548,11 +714,13 @@ export class SqliteStore {
         this.db
           .prepare('DELETE FROM stale_provider_backoff WHERE provider=?')
           .run(claim.provider);
-        if (outcome.kind === 'missing')
-          this.db
+        if (outcome.kind === 'missing') {
+          const updated = this.db
             .prepare(`UPDATE jobs SET status='stale' WHERE id=? AND status='active'
           AND COALESCE((SELECT version FROM job_status_versions WHERE job_id=jobs.id),0)=?`)
             .run(claim.id, claim.version);
+          if (updated.changes) this.touchJobRevision(claim.id);
+        }
         this.db
           .prepare('DELETE FROM stale_sweep_items WHERE job_id=?')
           .run(claim.id);
@@ -581,13 +749,16 @@ export class SqliteStore {
   }
 
   staleActiveListingUrl(url: string): boolean {
-    return Boolean(
-      this.db
+    return this.inTransaction(() => {
+      const row = this.db
         .prepare(
-          "UPDATE jobs SET status='stale' WHERE url=? AND status='active'",
+          "UPDATE jobs SET status='stale' WHERE url=? AND status='active' RETURNING id",
         )
-        .run(url).changes,
-    );
+        .get(url);
+      if (!row) return false;
+      this.touchJobRevision(Number(row.id));
+      return true;
+    });
   }
 
   deliveryListing(id: number): Pick<Listing, 'url' | 'status'> | undefined {
@@ -628,28 +799,38 @@ export class SqliteStore {
     exhausted: boolean,
     generation: number | null = null,
   ): void {
-    this.db
-      .prepare(
-        `UPDATE job_stages SET state=?,error=? WHERE job_id=? AND stage=? AND state='pending'
-        AND (? IS NULL OR generation=?)`,
+    this.inTransaction(() => {
+      const nextState = exhausted ? 'failed' : 'pending';
+      const nextError = error.slice(0, 5000);
+      const before = this.db
+        .prepare(
+          'SELECT state,error FROM job_stages WHERE job_id=? AND stage=?',
+        )
+        .get(id, stage);
+      const result = this.db
+        .prepare(
+          `UPDATE job_stages SET state=?,error=? WHERE job_id=? AND stage=? AND state='pending'
+          AND (? IS NULL OR generation=?)`,
+        )
+        .run(nextState, nextError, id, stage, generation, generation);
+      if (
+        result.changes &&
+        (before?.state !== nextState || before?.error !== nextError)
       )
-      .run(
-        exhausted ? 'failed' : 'pending',
-        error.slice(0, 5000),
-        id,
-        stage,
-        generation,
-        generation,
-      );
+        this.touchJobRevision(id);
+    });
   }
 
   resetStage(id: number, stage: StoredStage): void {
-    const changed = this.db
-      .prepare(
-        `UPDATE job_stages SET state='pending',error='',generation=generation+1 WHERE job_id=? AND stage=? AND state='failed'`,
-      )
-      .run(id, stage).changes;
-    if (!changed) throw new Error('Stage is not failed');
+    this.inTransaction(() => {
+      const changed = this.db
+        .prepare(
+          `UPDATE job_stages SET state='pending',error='',generation=generation+1 WHERE job_id=? AND stage=? AND state='failed'`,
+        )
+        .run(id, stage).changes;
+      if (!changed) throw new Error('Stage is not failed');
+      this.touchJobRevision(id);
+    });
   }
 
   private completeStage(
@@ -666,6 +847,7 @@ export class SqliteStore {
         .run(id, stage).changes;
       if (!changed) throw new Error('Stage is not pending');
       save();
+      this.touchJobRevision(id);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -676,15 +858,19 @@ export class SqliteStore {
   activateAssessment(id: number): boolean {
     if (!Number.isSafeInteger(id) || id < 1)
       throw new Error('Invalid listing ID');
-    return Boolean(
-      this.db
-        .prepare(`INSERT OR IGNORE INTO job_stages(job_id,stage,state)
-      SELECT jobs.id,'assessment','pending' FROM jobs JOIN job_stages crawl
-      ON crawl.job_id=jobs.id AND crawl.stage='crawl' AND crawl.state='complete'
-      WHERE jobs.id=? AND jobs.status='active' AND jobs.listing_text IS NOT NULL
-      AND length(trim(jobs.listing_text))>0`)
-        .run(id).changes,
-    );
+    return this.inTransaction(() => {
+      const changed = Boolean(
+        this.db
+          .prepare(`INSERT OR IGNORE INTO job_stages(job_id,stage,state)
+        SELECT jobs.id,'assessment','pending' FROM jobs JOIN job_stages crawl
+        ON crawl.job_id=jobs.id AND crawl.stage='crawl' AND crawl.state='complete'
+        WHERE jobs.id=? AND jobs.status='active' AND jobs.listing_text IS NOT NULL
+        AND length(trim(jobs.listing_text))>0`)
+          .run(id).changes,
+      );
+      if (changed) this.touchJobRevision(id);
+      return changed;
+    });
   }
 
   previewAssessmentBackfill(
@@ -740,7 +926,10 @@ export class SqliteStore {
       const insert = this.db.prepare(
         "INSERT INTO job_stages(job_id,stage,state) VALUES (?,'assessment','pending')",
       );
-      for (const id of selectedIds) insert.run(id);
+      for (const selectedId of selectedIds) {
+        insert.run(selectedId);
+        this.touchJobRevision(selectedId);
+      }
       this.db.exec('COMMIT');
       return selectedIds;
     } catch (error) {
@@ -752,16 +941,19 @@ export class SqliteStore {
   queueReassessment(id: number): void {
     if (!Number.isSafeInteger(id) || id < 1)
       throw new Error('Invalid listing ID');
-    const changed = this.db
-      .prepare(`UPDATE job_stages SET state='pending',error='',generation=generation+1
-      WHERE job_id=? AND stage='assessment' AND state='complete'
-      AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='active'
-        AND listing_text IS NOT NULL AND length(trim(listing_text))>0)
-      AND EXISTS (SELECT 1 FROM job_stages WHERE job_id=? AND stage='crawl' AND state='complete')
-      AND EXISTS (SELECT 1 FROM job_assessments WHERE job_id=?)`)
-      .run(id, id, id, id).changes;
-    if (!changed)
-      throw new Error(`Listing ${id} is not eligible for re-evaluation`);
+    this.inTransaction(() => {
+      const changed = this.db
+        .prepare(`UPDATE job_stages SET state='pending',error='',generation=generation+1
+        WHERE job_id=? AND stage='assessment' AND state='complete'
+        AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='active'
+          AND listing_text IS NOT NULL AND length(trim(listing_text))>0)
+        AND EXISTS (SELECT 1 FROM job_stages WHERE job_id=? AND stage='crawl' AND state='complete')
+        AND EXISTS (SELECT 1 FROM job_assessments WHERE job_id=?)`)
+        .run(id, id, id, id).changes;
+      if (!changed)
+        throw new Error(`Listing ${id} is not eligible for re-evaluation`);
+      this.touchJobRevision(id);
+    });
   }
 
   saveAssessment(id: number, assessment: Assessment): void {
@@ -906,8 +1098,10 @@ export class SqliteStore {
     }
     const company = !job.company?.trim() && Boolean(report.company?.trim());
     const title = !job.title?.trim() && Boolean(report.role?.trim());
-    if (!preview && (company || title))
+    if (!preview && (company || title)) {
       this.fillIdentity(id, report.company, report.role);
+      this.touchJobRevision(id);
+    }
     return { company, title };
   }
 
@@ -924,6 +1118,23 @@ export class SqliteStore {
       (SELECT job_id FROM job_stages WHERE stage IN ('crawl','assessment') AND state IN ('pending','failed'))`)
         .get()?.count,
     );
+  }
+
+  reviewJob(id: number) {
+    const row = this.db
+      .prepare(`SELECT id,url,title,snippet,query,source,first_seen,last_seen,posted_at,
+        eligibility,reason,evidence,company,location,status,reviewed_at,last_attempt,
+        attempts,next_retry_at,last_error,stack_status,stack_reason,stack_evidence
+        FROM jobs WHERE id=?`)
+      .get(id) as unknown as
+      | Omit<Listing, 'listing_text' | 'batch'>
+      | undefined;
+    if (!row) return undefined;
+    return {
+      ...row,
+      stages: this.stages(row.id),
+      reviewKey: String(row.id),
+    };
   }
 
   listReviewJobs(status: ReviewStatus) {
@@ -944,10 +1155,18 @@ export class SqliteStore {
   setReviewStatus(key: string, status: ReviewStatus): boolean {
     if (!REVIEW_STATUSES.includes(status) || !/^[1-9]\d*$/.test(key))
       return false;
-    return Boolean(
-      this.db.prepare('UPDATE jobs SET status=? WHERE id=?').run(status, key)
-        .changes,
-    );
+    const id = Number(key);
+    return this.inTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT status FROM jobs WHERE id=?')
+        .get(id);
+      if (!existing) return false;
+      if (existing.status !== status) {
+        this.db.prepare('UPDATE jobs SET status=? WHERE id=?').run(status, id);
+        this.touchJobRevision(id);
+      }
+      return true;
+    });
   }
 
   recordHeartbeat(
@@ -964,11 +1183,14 @@ export class SqliteStore {
       typeof redisReady !== 'boolean'
     )
       throw new Error('Invalid operational heartbeat');
-    this.db
-      .prepare(`INSERT INTO operational_heartbeats(role,updated_at,ready,redis_ready)
-      VALUES(?,?,?,?) ON CONFLICT(role) DO UPDATE SET
-      updated_at=excluded.updated_at,ready=excluded.ready,redis_ready=excluded.redis_ready`)
-      .run(role, now, Number(ready), Number(redisReady));
+    this.inTransaction(() => {
+      this.db
+        .prepare(`INSERT INTO operational_heartbeats(role,updated_at,ready,redis_ready)
+        VALUES(?,?,?,?) ON CONFLICT(role) DO UPDATE SET
+        updated_at=excluded.updated_at,ready=excluded.ready,redis_ready=excluded.redis_ready`)
+        .run(role, now, Number(ready), Number(redisReady));
+      this.touchHeartbeatsRevision();
+    });
   }
 
   heartbeats() {
@@ -994,17 +1216,20 @@ export class SqliteStore {
 
   addNotification(input: NotificationInput): number {
     const notification = v.parse(NotificationInputSchema, input);
-    const result = this.db
-      .prepare(`INSERT INTO operational_notifications
-      (kind,source,target,partial,created_at) VALUES (?,?,?,?,?)`)
-      .run(
-        notification.kind,
-        notification.source,
-        notification.target,
-        Number(notification.partial),
-        notification.createdAt,
-      );
-    return Number(result.lastInsertRowid);
+    return this.inTransaction(() => {
+      const result = this.db
+        .prepare(`INSERT INTO operational_notifications
+        (kind,source,target,partial,created_at) VALUES (?,?,?,?,?)`)
+        .run(
+          notification.kind,
+          notification.source,
+          notification.target,
+          Number(notification.partial),
+          notification.createdAt,
+        );
+      this.touchNotificationsRevision();
+      return Number(result.lastInsertRowid);
+    });
   }
 
   notifications() {
@@ -1025,17 +1250,25 @@ export class SqliteStore {
   markNotificationsRead(boundary: number): void {
     if (!Number.isSafeInteger(boundary) || boundary < 0)
       throw new Error('Invalid notification boundary');
-    this.db
-      .prepare('UPDATE operational_notifications SET is_read=1 WHERE id<=?')
-      .run(boundary);
+    this.inTransaction(() => {
+      const changed = this.db
+        .prepare(
+          'UPDATE operational_notifications SET is_read=1 WHERE id<=? AND is_read=0',
+        )
+        .run(boundary).changes;
+      if (changed) this.touchNotificationsRevision();
+    });
   }
 
   clearNotifications(boundary: number): void {
     if (!Number.isSafeInteger(boundary) || boundary < 0)
       throw new Error('Invalid notification boundary');
-    this.db
-      .prepare('DELETE FROM operational_notifications WHERE id<=?')
-      .run(boundary);
+    this.inTransaction(() => {
+      const changed = this.db
+        .prepare('DELETE FROM operational_notifications WHERE id<=?')
+        .run(boundary).changes;
+      if (changed) this.touchNotificationsRevision();
+    });
   }
 
   close(): void {

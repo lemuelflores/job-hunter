@@ -43,6 +43,7 @@ const assessment = {
 const initial: ReviewListing[] = [
   {
     id: 1,
+    revision: 1,
     company: 'Alpha',
     location: 'Remote in Germany',
     title: 'Software engineer',
@@ -57,6 +58,7 @@ const initial: ReviewListing[] = [
   },
   {
     id: 2,
+    revision: 1,
     company: 'Beta',
     location: '',
     title: 'Platform engineer',
@@ -71,6 +73,7 @@ const initial: ReviewListing[] = [
   },
   {
     id: 3,
+    revision: 1,
     company: 'Gamma',
     location: '',
     title: 'Engineer',
@@ -85,6 +88,7 @@ const initial: ReviewListing[] = [
   },
   {
     id: 4,
+    revision: 1,
     company: 'Unsafe',
     location: '',
     title: 'Reviewer',
@@ -99,6 +103,7 @@ const initial: ReviewListing[] = [
   },
   {
     id: 1005,
+    revision: 1,
     company: 'Credential link',
     location: '',
     title: 'Reviewer',
@@ -113,6 +118,7 @@ const initial: ReviewListing[] = [
   },
   {
     id: 1006,
+    revision: 1,
     company: 'Historical listing',
     location: '',
     title: 'Engineer',
@@ -170,6 +176,7 @@ function Fixture() {
     return initial.concat(
       Array.from({ length: 1000 }, (_, index) => ({
         id: index + 5,
+        revision: 1,
         company: `Company ${index}`,
         location: '',
         title: `Role ${index}`,

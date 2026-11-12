@@ -16,7 +16,10 @@ export function InboxPage({
   let missing = false;
   try {
     const store = new SqliteStore(
-      resolve(process.env.JOB_HUNTER_DB_PATH ?? 'jobs.sqlite'),
+      resolve(
+        /* turbopackIgnore: true */ process.env.JOB_HUNTER_DB_PATH ??
+          'jobs.sqlite',
+      ),
     );
     try {
       missing = id !== null && !store.getJob(id);

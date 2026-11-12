@@ -185,16 +185,6 @@ test('production inbox displays and updates isolated saved reviews', {
     ]);
     database.recordHeartbeat('workers', Date.now(), true, true);
     database.recordHeartbeat('scheduler', Date.now(), true, true);
-    const [healthResponse] = await Promise.all([
-      healthPage.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === '/api/inbox' && response.ok(),
-      ),
-      healthPage.reload(),
-    ]);
-    const health = (await healthResponse.json()).health;
-    assert.equal(health.workers, 'ready');
-    assert.equal(health.scheduler, 'ready');
     await expect(healthPage.locator('.operational-alert')).toHaveCount(0);
     database.close();
     await healthPage.close();
@@ -212,7 +202,6 @@ test('production inbox displays and updates isolated saved reviews', {
     database.recordHeartbeat('workers', Date.now(), true, true);
     database.recordHeartbeat('scheduler', Date.now(), true, true);
     redis.setAvailable(true);
-    await healthPage.reload();
     await expect(healthPage.locator('.operational-alert')).toHaveCount(0);
     database.close();
     await healthPage.close();
@@ -268,7 +257,6 @@ test('production inbox displays and updates isolated saved reviews', {
       await expect(
         first.getByRole('button', { name: 'Notifications', exact: true }),
       ).toBeVisible();
-      await second.reload();
       await expect(
         second.getByRole('button', { name: 'Notifications', exact: true }),
       ).toBeVisible();
@@ -277,7 +265,6 @@ test('production inbox displays and updates isolated saved reviews', {
       await expect(
         first.getByRole('button', { name: /Notifications, 1 unread/ }),
       ).toBeVisible();
-      await second.reload();
       await expect(
         second.getByRole('button', { name: /Notifications, 1 unread/ }),
       ).toBeVisible();
@@ -743,18 +730,12 @@ test('production inbox displays and updates isolated saved reviews', {
       });
       assert.equal(restored.status, 200);
       const refreshPage = await browser.newPage();
-      let reads = 0;
-      await refreshPage.route('**/api/inbox?*', async (route) => {
-        reads++;
-        if (reads === 1) {
-          await route.continue();
-          return;
-        }
-        await route.fulfill({ status: 503, body: 'unavailable' });
-      });
+      await refreshPage.route('**/api/inbox/stream*', (route) =>
+        route.fulfill({ status: 503, body: 'unavailable' }),
+      );
       await refreshPage.goto(`${base}/1`);
-      await refreshPage.waitForResponse(
-        (response) => new URL(response.url()).pathname === '/api/inbox',
+      await expect(refreshPage.locator('p[role="alert"]')).toHaveText(
+        'Could not refresh listings. Retrying…',
       );
       await refreshPage
         .getByRole('button', { name: 'Hide', exact: true })
@@ -820,6 +801,193 @@ test('production inbox displays and updates isolated saved reviews', {
       assert.equal(persisted.getJob(1).status, 'stale');
       persisted.close();
       await actionPage.close();
+    },
+  );
+
+  await t.test(
+    'live stream pushes changed listings without periodic inbox HTTP polling and preserves filters and focus',
+    async (t) => {
+      const writer = new SqliteStore(path);
+      writer.setReviewStatus('1', 'active');
+      writer.setReviewStatus('2', 'active');
+      writer.close();
+
+      const livePage = await browser.newPage();
+      t.after(() => livePage.close());
+      let inboxSnapshotReads = 0;
+      livePage.on('request', (req) => {
+        if (new URL(req.url()).pathname === '/api/inbox') {
+          inboxSnapshotReads += 1;
+        }
+      });
+
+      await Promise.all([
+        livePage.waitForResponse(
+          (res) => new URL(res.url()).pathname === '/api/inbox' && res.ok(),
+        ),
+        livePage.goto(`${base}/2`),
+      ]);
+      await expect(
+        livePage.getByRole('heading', { name: 'Second test engineer' }),
+      ).toBeVisible();
+      assert.equal(inboxSnapshotReads, 1);
+
+      const searchInput = livePage.getByLabel('Find an evaluation');
+      await searchInput.focus();
+      await expect(searchInput).toBeFocused();
+
+      // External discovery and assessment appear within ~1s without any /api/inbox HTTP request.
+      const external = new SqliteStore(path);
+      external.saveResults([
+        { ...result(3), company: 'Realtime Labs', title: 'Live systems role' },
+      ]);
+      await expect(
+        livePage.getByRole('link', { name: /Live systems role/ }),
+      ).toBeVisible({ timeout: 2_000 });
+      await expect(livePage.getByRole('status')).toContainText(
+        '3 of 3 listings',
+      );
+
+      external.saveListingText(3, 'Private live text');
+      external.saveAssessment(3, {
+        ...assessment,
+        verdict: 'Apply',
+        score: 4.5,
+      });
+      await expect(
+        livePage
+          .getByRole('link', { name: /Live systems role/ })
+          .getByText('Recommendation: Apply'),
+      ).toBeVisible({ timeout: 2_000 });
+
+      // Selection and focus are preserved on listing 2 while listing 3 updates.
+      await expect(
+        livePage.getByRole('heading', { name: 'Second test engineer' }),
+      ).toBeVisible();
+      await expect(searchInput).toBeFocused();
+
+      // When listing 3 changes status externally, it disappears immediately from active filter.
+      external.setReviewStatus('3', 'hidden');
+      external.close();
+      await expect(
+        livePage.getByRole('link', { name: /Live systems role/ }),
+      ).toHaveCount(0, { timeout: 2_000 });
+      await expect(livePage.getByRole('status')).toContainText(
+        '2 of 2 listings',
+      );
+      assert.equal(inboxSnapshotReads, 1);
+    },
+  );
+
+  await t.test(
+    'stream outage shows warning, catches up on reconnect without backlog toasts, and handles background resume',
+    async (t) => {
+      const brokenPage = await browser.newPage();
+      t.after(() => brokenPage.close());
+      let rejectBroken = true;
+      let streamAttempts = 0;
+      await brokenPage.route('**/api/inbox/stream*', async (route) => {
+        streamAttempts += 1;
+        if (rejectBroken) {
+          await route.fulfill({ status: 503, body: 'stream down' });
+          return;
+        }
+        await route.continue();
+      });
+
+      await brokenPage.goto(`${base}/2`);
+      await expect(brokenPage.locator('p[role="alert"]')).toHaveText(
+        'Could not refresh listings. Retrying…',
+      );
+      await expect(
+        brokenPage.getByRole('heading', { name: 'Second test engineer' }),
+      ).toBeVisible();
+
+      // Commit a listing change and notification while disconnected.
+      const storeWhileDown = new SqliteStore(path);
+      storeWhileDown.saveResults([
+        { ...result(3), company: 'Realtime Labs', title: 'Live systems role' },
+      ]);
+      storeWhileDown.setReviewStatus('3', 'active');
+      storeWhileDown.addNotification({
+        kind: 'search_failed',
+        source: 'google',
+        target: 'lever',
+        partial: false,
+        createdAt: new Date().toISOString(),
+      });
+      storeWhileDown.close();
+
+      // Restore stream and verify automatic catch-up without backlog toast replay.
+      rejectBroken = false;
+      await expect(brokenPage.locator('p[role="alert"]')).toHaveCount(0, {
+        timeout: 6_000,
+      });
+      await expect(
+        brokenPage.getByRole('link', { name: /Live systems role/ }),
+      ).toBeVisible();
+      await expect(brokenPage.locator('.notification-toast')).toHaveCount(0);
+      await expect(
+        brokenPage.getByRole('button', { name: /Notifications, \d+ unread/ }),
+      ).toBeVisible();
+      assert.ok(streamAttempts >= 2);
+
+      // Verify background-tab visibility resume reconnects cleanly when disconnected.
+      rejectBroken = true;
+      const cleanupStore = new SqliteStore(path);
+      cleanupStore.setReviewStatus('3', 'hidden');
+      cleanupStore.close();
+
+      await brokenPage.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => 'hidden',
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      rejectBroken = false;
+      await brokenPage.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => 'visible',
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await expect(
+        brokenPage.getByRole('link', { name: /Live systems role/ }),
+      ).toHaveCount(0, { timeout: 3_000 });
+
+      // Extended reconnect cycles do not accumulate parallel stream connections.
+      let concurrentStreams = 0;
+      let maxConcurrentStreams = 0;
+      const cyclePage = await browser.newPage();
+      t.after(() => cyclePage.close());
+      let cycleFailuresLeft = 3;
+      await cyclePage.route('**/api/inbox/stream*', async (route) => {
+        concurrentStreams += 1;
+        maxConcurrentStreams = Math.max(
+          maxConcurrentStreams,
+          concurrentStreams,
+        );
+        try {
+          if (cycleFailuresLeft > 0) {
+            cycleFailuresLeft -= 1;
+            await route.fulfill({ status: 503, body: 'unavailable' });
+            return;
+          }
+          await route.continue();
+        } finally {
+          concurrentStreams -= 1;
+        }
+      });
+      await cyclePage.goto(`${base}/2`);
+      await expect(cyclePage.locator('p[role="alert"]')).toHaveText(
+        'Could not refresh listings. Retrying…',
+      );
+      await expect(cyclePage.locator('p[role="alert"]')).toHaveCount(0, {
+        timeout: 8_000,
+      });
+      assert.equal(maxConcurrentStreams, 1);
     },
   );
 });

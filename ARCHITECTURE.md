@@ -55,9 +55,9 @@ search snippets or Freehire descriptions, which may be truncated.
 | `src/core/` | Provider-independent listings, decisions, and stages. Start with `listing.ts` and `stages.ts`. Imports no outer layer. |
 | `src/integrations/` | External capabilities: `search/`, `ats/`, `llm/`, and Firecrawl. Owns HTTP contracts, validation, rendering, and provider-specific policy; imports no workflow, storage, queue, or entrypoint code. |
 | `src/workflow/` | Application operations: discovery, crawl, assessment, manual backfill, and review orchestration. Owns readiness checks, checkpoint reuse, persistence, and downstream handoff. |
-| `src/infra/` | `sqlite.ts` owns schema, migrations, transactions, stage transitions, operational heartbeats, and notification persistence. `bullmq.ts` owns delivery, retries, failure reconciliation, and recovery. `candidate-documents.ts` loads the private CV and profile. |
+| `src/infra/` | `sqlite.ts` owns schema, migrations, transactions, stage transitions, inbox revisions, operational heartbeats, and notification persistence. `bullmq.ts` owns delivery, retries, failure reconciliation, and recovery. `candidate-documents.ts` loads the private CV and profile. |
 | `src/entrypoints/` | `compose.ts` assembles the ATS registry and lazy concrete dependencies. CLI, scheduler, and worker adapters own process wiring and lifecycle, not business logic. |
-| `src/app/` | Next.js React inbox, Node route handlers, request validation, and the mapping from saved data to browser-safe results. `src/proxy.ts` enforces local Host checks. |
+| `src/app/` | Next.js React inbox, Node route handlers, SSE stream hub (`inbox-stream.ts`), request validation, and the mapping from saved data to browser-safe results. `src/proxy.ts` enforces local Host checks. |
 
 Workflows receive integration capabilities and the concrete `SqliteStore`; there
 is deliberately no generic repository layer. They do not import concrete
@@ -90,12 +90,13 @@ perform persistence or orchestration.
   `src/core/assessment.ts`, and readiness in `src/workflow/assess-job.ts`.
 - **Change storage or recovery:** start in `src/infra/sqlite.ts` or `bullmq.ts`,
   respectively. Keep domain checkpoints separate from delivery state.
-- **Change review UI/API:** start in `src/app/`. The React inbox consumes the
-  route handlers; request validation, status updates, and retries remain on the
-  server.
+- **Change review UI/API:** start in `src/app/`. The React inbox loads filtered
+  snapshots and streams live updates from the route handlers; request validation,
+  status updates, and retries remain on the server.
 
-Next.js serves the inbox from SQLite and refreshes it in the browser. The browser
-never receives candidate documents or saved listing text as raw inputs.
+Next.js serves the inbox from SQLite and pushes committed listing, notification,
+and health updates over Server-Sent Events. The browser never receives candidate
+documents or saved listing text as raw inputs.
 
 ## State, failure, and concurrency invariants
 
@@ -136,6 +137,13 @@ never receives candidate documents or saved listing text as raw inputs.
 - **Stale checks are fenced:** SQLite persists sweep progress, pacing and provider
   cooldowns independently of queue delivery. Late results cannot overwrite a
   later claim or review decision.
+- **Live inbox updates track committed SQLite revisions:** `SqliteStore` advances
+  a monotonic revision atomically with inbox-visible listing, notification, and
+  heartbeat writes. A shared observer in the web process polls SQLite revisions
+  and streams unfiltered browser-safe changed listings, notifications, and health
+  over SSE without relying on Redis Pub/Sub; clients reconcile updates by
+  per-listing revision, apply active filters locally, and catch up from SQLite on
+  reconnect.
 - **Concurrency is per queue:** the crawl queue admits two active tasks; other
   queues admit one each. Firecrawl requests share a configurable limit within a
   process, including stale checks, but not across processes. Consumers share

@@ -66,12 +66,16 @@ export function NotificationBell({
   onClear: (boundary: number) => Promise<void>;
 }) {
   const [error, setError] = useState('');
+  const [openBoundary, setOpenBoundary] = useState<number | null>(null);
   const boundary = notifications[0]?.id ?? 0;
   const unread = notifications.filter((item) => !item.read).length;
-  async function perform(action: (boundary: number) => Promise<void>) {
+  async function perform(
+    action: (boundary: number) => Promise<void>,
+    target = boundary,
+  ) {
     setError('');
     try {
-      await action(boundary);
+      await action(target);
     } catch {
       setError('Could not update notifications. Try again.');
     }
@@ -79,7 +83,12 @@ export function NotificationBell({
   return (
     <Popover.Root
       onOpenChange={(open) => {
-        if (open && unread) void perform(onRead);
+        if (!open) {
+          setOpenBoundary(null);
+          return;
+        }
+        setOpenBoundary(boundary);
+        if (unread) void perform(onRead, boundary);
       }}
     >
       <Popover.Trigger
@@ -98,7 +107,11 @@ export function NotificationBell({
               <button
                 type="button"
                 className="button"
-                onClick={() => void perform(onClear)}
+                onClick={() => {
+                  const target = openBoundary ?? boundary;
+                  setOpenBoundary(null);
+                  void perform(onClear, target);
+                }}
               >
                 Clear all
               </button>

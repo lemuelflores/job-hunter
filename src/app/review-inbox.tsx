@@ -6,6 +6,7 @@ import type { Assessment } from '../core/assessment.ts';
 import type { ReviewStatus } from '../core/listing.ts';
 import {
   type InboxFilters,
+  matchesInboxFilters,
   readFilters,
   recommendations,
   validScore,
@@ -15,6 +16,7 @@ import { relativeDate } from './relative-date.ts';
 export type { ReviewStatus } from '../core/listing.ts';
 export interface ReviewListing {
   id: number;
+  revision: number;
   company: string;
   location: string;
   title: string;
@@ -54,7 +56,12 @@ interface ReviewInboxProps {
 export type ReviewLoadState =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; listings: ReviewListing[]; total?: number };
+  | {
+      status: 'ready';
+      listings: ReviewListing[];
+      total?: number;
+      cursor?: { epoch: string; revision: number };
+    };
 
 export function ReviewScreen({
   state,
@@ -517,25 +524,8 @@ function Report({
 
 const FILTER_DEBOUNCE_MS = 300;
 
-function filterListings(
-  listings: ReviewListing[],
-  { query, status, verdicts, minScore }: InboxFilters,
-) {
-  const term = query.trim().toLocaleLowerCase();
-  return listings.filter(
-    (item) =>
-      item.reviewStatus === status &&
-      (!verdicts.length ||
-        (item.assessment && verdicts.includes(item.assessment.verdict))) &&
-      (!validScore(minScore) ||
-        (item.assessment && item.assessment.score >= Number(minScore))) &&
-      [
-        item.company,
-        item.title,
-        item.processing,
-        item.assessment?.verdict ?? '',
-      ].some((value) => value.toLocaleLowerCase().includes(term)),
-  );
+function filterListings(listings: ReviewListing[], filters: InboxFilters) {
+  return listings.filter((item) => matchesInboxFilters(item, filters));
 }
 
 function useDebouncedFilter(
