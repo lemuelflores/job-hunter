@@ -1476,4 +1476,25 @@ test('queue dispatch, recovery and process lifecycle', {
       assert.equal(f.output.at(-1).event, 'scheduler_stopped');
     },
   );
+
+  await t.test(
+    'worker blocking connection reset restores ready status and closes cleanly',
+    async (t) => {
+      const f = fixture(t);
+      const worker = await startCrawlWorker(f.store, f.queues);
+      const backend = worker.getBackend();
+      const blockingClient = await backend.blockingClient;
+      try {
+        assert.equal(blockingClient.status, 'ready');
+        await backend.disconnectBlocking(true);
+        assert.equal(blockingClient.status, 'end');
+        await backend.reconnectBlocking();
+        assert.equal(blockingClient.status, 'ready');
+        await worker.close();
+        assert.equal(blockingClient.raw.isOpen, false);
+      } finally {
+        await worker.close();
+      }
+    },
+  );
 });
