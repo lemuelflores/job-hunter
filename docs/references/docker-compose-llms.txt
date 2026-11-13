@@ -8,6 +8,7 @@ Service Entrypoints (`docker-compose.yml`):
 - `web`: `node node_modules/next/dist/bin/next dev --hostname 0.0.0.0 --port 3000` (published only to loopback `127.0.0.1:3000:3000`; `JOB_HUNTER_WEB_PORT=3000`). On host dev: `pnpm dev` runs on `127.0.0.1:3001`.
 - `workers`: `node src/entrypoints/cli.ts workers` (`stop_grace_period: 3m` to drain active LLM/crawl jobs; writes `workers` heartbeats to SQLite).
 - `scheduler`: `node src/entrypoints/cli.ts scheduler` (runs UTC `node-cron` schedules from `GOOGLE_CRON` and `FREEHIRE_CRON`; writes `scheduler` heartbeats to SQLite).
+- `bull-board`: `venatum/bull-board:4.0.3` bound to `127.0.0.1:3003:3000` with `BULL_PREFIX=job-hunter-v2` against `redis:6379`.
 - `redis`: `redis:8.10.2-alpine` with `--appendonly yes --maxmemory-policy noeviction` on `127.0.0.1:6379`.
 - `redis-test`: profile `test`, ephemeral Redis on `127.0.0.1:6380` for `pnpm test:queue`.
 - `firecrawl` & `playwright`: local self-hosted scraper (`127.0.0.1:3002` on host, `http://firecrawl:3002` inside Compose). Can be bypassed in favor of Firecrawl Cloud by setting `FIRECRAWL_URL=https://api.firecrawl.dev` and `FIRECRAWL_API_KEY`.

@@ -5,8 +5,8 @@ This file defines the security, privacy, and trust-boundary rules for Job Hunter
 ## Trust Model
 
 Job Hunter is a **single-user, local-only application**. It has no user accounts
-or login screen. Do not expose the Next.js web server, Redis, or Firecrawl ports
-to untrusted networks or the public internet.
+or login screen. Do not expose the Next.js web server, Bull Board, Redis, or
+Firecrawl ports to untrusted networks or the public internet.
 
 ## Secrets And Credentials
 

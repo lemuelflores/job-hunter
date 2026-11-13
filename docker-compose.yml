@@ -56,6 +56,19 @@ services:
       redis:
         condition: service_healthy
 
+  bull-board:
+    <<: *service
+    image: venatum/bull-board:4.0.3
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      BULL_PREFIX: job-hunter-v2
+    ports:
+      - "127.0.0.1:3003:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+
   firecrawl:
     <<: *service
     image: ghcr.io/firecrawl/firecrawl:2.11.528
