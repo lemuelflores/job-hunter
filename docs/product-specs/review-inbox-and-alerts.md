@@ -1,0 +1,43 @@
+# Review Inbox, Live Stream, and Operational Alerts
+
+## Goal
+
+Provide a fast, browser-safe local workspace where the candidate can filter and
+triage assessed job listings, add manual URLs, retry failed stages, receive
+sub-second live updates over SSE, and see honest operational health and search
+failure alerts.
+
+## Entry Conditions
+
+- Next.js web process is running on loopback (`http://localhost:3000` in Compose or `http://127.0.0.1:3001` via `pnpm dev`).
+- Requests originate from a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`).
+
+## User Flows
+
+### 1. Browsing, Filtering, and Triage (`src/app/review-inbox.tsx`, `src/app/inbox-filters.ts`)
+
+1. Initial load fetches `GET /api/inbox` with the current URL filter parameters (`status`, `q`, `rec`, `score`). Default `status` is `'active'` (or the selected listing's status when navigating directly to `/<id>`).
+2. Left column displays matching listings with company, role title, relative posted/found dates, verdict badge (`Apply`/`Maybe`/`Skip`), score badge, or processing state badge (`waiting`, `failed`, `unavailable`, `not_scheduled`).
+3. Selecting a listing renders its full assessment report in the right column (`summary`, `verdict_reason`, `hard_stops`, `strengths` vs. `concerns`, `confidence`, `decision_changing_questions`, `compensation`, `eligibility` table, `requirements` table) and toolbar actions:
+   - Status transitions (`Apply` -> `'applied'`, `Hide` -> `'hidden'`, `Reject` -> `'rejected'`, `Restore` -> `'active'`) via `POST /api/inbox/status`.
+   - `Open listing` external link.
+   - `Retry` button (`POST /api/inbox/retry`) when `processing === 'failed'`.
+
+### 2. Real-Time SSE Updates (`src/app/inbox-stream.ts`, `src/app/live-inbox.tsx`)
+
+1. The browser opens an EventSource connection to `GET /api/inbox/stream?cursor=<epoch>:<revision>`.
+2. A single shared observer per web process polls `inbox_revision_state` every 250ms (plus immediate in-process wakeups on web mutations and 50ms coalescing) and broadcasts `ready`, `reset`, `listing`, `notifications`, and `health` events.
+3. The client reconciles incoming listings and mutation responses using per-listing monotonic `revision` guards so stale responses never overwrite newer state.
+4. Listings that newly match active filters appear automatically; listings whose updated state no longer matches the active filter are immediately removed from the visible list while preserving scroll and focus.
+
+### 3. Operational Alerts & Notifications (`src/app/operational-alerts.tsx`, `src/app/operational-health.ts`)
+
+1. **Persistent alert banners:** Displayed above the inbox whenever `workers`, `scheduler` (when any discovery source is enabled), `redis` (checked via both heartbeats and the web process's direct bounded probe), or the live SSE connection is unavailable. Banners clear automatically on recovery.
+2. **Notification bell & toasts:** Search failures (`search_failed`) and scheduler enqueue failures (`scheduler_enqueue_failed`) appear in the header bell popover with an unread badge. Newly arriving failures while connected also trigger a brief bottom-right toast; historical unread notifications on initial page load do not replay toasts.
+3. Opening the bell marks the current notification snapshot read (`POST /api/inbox/notifications` with `action: 'read'`, bounded by max notification `id`). Clicking **Clear all** (`action: 'clear'`) deletes notifications up to the snapshot boundary so concurrently arriving notifications are not lost.
+
+## Acceptance Criteria
+
+- No browser response or SSE message ever contains `cv.md`, `candidate-profile.md`, `.auth.json`, or raw `listing_text`.
+- Non-loopback `Host` headers receive `403 Host is not allowed`; cross-origin POST requests receive `403 Origin is not allowed`.
+- Disconnecting the SSE stream or stopping `workers` / `scheduler` / `redis` surfaces an explicit alert banner while keeping already-loaded listings interactive.

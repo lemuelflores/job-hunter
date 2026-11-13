@@ -1,0 +1,28 @@
+Purpose: compact reference for Job Hunter's package, environment, and verification workflow (`package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `biome.json`).
+
+Toolchain & Environment:
+- Runtime: Node.js `>=22.18.0` (`"type": "module"`, native `.ts` entrypoint execution via Node 22 strip-types and `node:sqlite` `DatabaseSync`).
+- Package manager: `pnpm` (`pnpm-lock.yaml` is authoritative; never use `npm install` or `yarn`).
+- Formatter & linter: Biome (`@biomejs/biome` configured in `biome.json`).
+- Typechecker: TypeScript (`tsconfig.json`, `noEmit`).
+
+Install & Sync Commands:
+- Install dependencies: `pnpm install`
+- Check formatting and lint rules: `pnpm check`
+- Auto-fix formatting and safe lint rules: `pnpm fix`
+- Typecheck: `pnpm typecheck`
+- Build Next.js production bundle: `pnpm build`
+
+Verification Commands:
+- Default fast suite (in-memory SQLite, fake I/O, no Redis/browser/paid calls):
+  `pnpm typecheck && pnpm check && pnpm test`
+- Single test file:
+  `node --test test/<name>.test.mjs`
+- Queue integration suite (requires test Redis on `127.0.0.1:6380`):
+  `pnpm test:queue`
+- Browser & Playwright suite (builds Next.js, runs `test/v2/playwright.config.ts` and `test/web-next.browser.mjs`):
+  `pnpm test:browser`
+
+Lockfile & Dependency Policy:
+- Always commit `pnpm-lock.yaml` alongside any `package.json` change.
+- Justify any new dependency in the active execution plan before adding it.

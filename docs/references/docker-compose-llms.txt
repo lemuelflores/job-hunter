@@ -1,0 +1,25 @@
+Purpose: clean agent-readable extract of the deployment, container, and runtime packaging rules for Job Hunter (`docker-compose.yml`, `package.json`, `next.config.ts`, `src/entrypoints/`).
+
+Runtime & Packaging Overview:
+- Job Hunter runs locally via Docker Compose (`docker-compose.yml`) or directly on the host with Node.js `>=22.18.0` (native TypeScript execution for CLI/workers/scheduler, Next.js 16 for web).
+- All application containers share the `node:22-bookworm-slim` image, mount the repository at `/app`, load `.env`, and share `jobs.sqlite`, `.auth.json`, `cv.md`, `candidate-profile.md`, and `discovery.ts`.
+
+Service Entrypoints (`docker-compose.yml`):
+- `web`: `node node_modules/next/dist/bin/next dev --hostname 0.0.0.0 --port 3000` (published only to loopback `127.0.0.1:3000:3000`; `JOB_HUNTER_WEB_PORT=3000`). On host dev: `pnpm dev` runs on `127.0.0.1:3001`.
+- `workers`: `node src/entrypoints/cli.ts workers` (`stop_grace_period: 3m` to drain active LLM/crawl jobs; writes `workers` heartbeats to SQLite).
+- `scheduler`: `node src/entrypoints/cli.ts scheduler` (runs UTC `node-cron` schedules from `GOOGLE_CRON` and `FREEHIRE_CRON`; writes `scheduler` heartbeats to SQLite).
+- `redis`: `redis:8.10.2-alpine` with `--appendonly yes --maxmemory-policy noeviction` on `127.0.0.1:6379`.
+- `redis-test`: profile `test`, ephemeral Redis on `127.0.0.1:6380` for `pnpm test:queue`.
+- `firecrawl` & `playwright`: local self-hosted scraper (`127.0.0.1:3002` on host, `http://firecrawl:3002` inside Compose). Can be bypassed in favor of Firecrawl Cloud by setting `FIRECRAWL_URL=https://api.firecrawl.dev` and `FIRECRAWL_API_KEY`.
+
+Environment Variable Expectations (`.env.example`):
+- `MODEL_PROVIDER` (`chatgpt` default, `gemini`, `groq`), `MODEL_NAME` (`gpt-6-luna`), `MODEL_EFFORT` (`medium`)
+- `AUTOM_API_KEY` (required when `google.enabled` is `true` in `discovery.ts`)
+- `GEMINI_API_KEY`, `GROQ_API_KEY` (required only when `MODEL_PROVIDER` selects them)
+- `FIRECRAWL_URL`, `FIRECRAWL_API_KEY`, `FIRECRAWL_CONCURRENCY` (default `1`)
+- `REDIS_URL` (`redis://127.0.0.1:6379` on host, `redis://redis:6379` in Compose)
+- `GOOGLE_CRON` (`0 * * * *`), `FREEHIRE_CRON` (`*/15 * * * *`)
+
+Common Failure Signatures:
+- `Host is not allowed (403)`: accessing the web server via a non-loopback hostname or mismatched `JOB_HUNTER_WEB_PORT`.
+- `FIRECRAWL_URL=http://127.0.0.1:3002` set inside `.env` while running `workers` in Docker Compose: overrides Compose's `http://firecrawl:3002` and causes connection refused inside the `workers` container. Leave `FIRECRAWL_URL` unset in `.env` when using the local Compose Firecrawl service.
