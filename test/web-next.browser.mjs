@@ -302,45 +302,47 @@ test('production inbox displays and updates isolated saved reviews', {
   await expect(
     page.getByRole('paragraph').filter({ hasText: assessment.verdict_reason }),
   ).toBeVisible();
-  for (const [title, kind] of [
-    ['Verdict', 'verdict'],
-    ['Hard stops', 'hard-stops'],
-    ['Decision-changing questions', 'questions'],
-    ['Concerns to weigh', 'concerns'],
-    ['Strengths', 'strengths'],
-    ['Role summary', 'confidence'],
+  for (const [title, kind, color] of [
+    ['Verdict — Skip (2/5)', 'verdict-skip', 'rgb(253, 240, 240)'],
+    ['Hard stops', 'hard-stops', 'rgb(255, 243, 246)'],
+  ]) {
+    const section = page.locator('.report__section--brief').filter({
+      has: page.getByRole('heading', { name: title, exact: true }),
+    });
+    await expect(section).toHaveClass(
+      new RegExp(`report__section--${kind}\\b`),
+    );
+    await expect(section).toHaveCSS('background-color', color);
+  }
+  for (const emptyTitle of [
+    'Decision-changing questions',
+    'Concerns to weigh',
+    'Strengths',
   ]) {
     await expect(
-      page.locator('.report__section--brief').filter({
-        has: page.getByRole('heading', { name: title, exact: true }),
-      }),
-    ).toHaveClass(new RegExp(`report__section--${kind}\\b`));
+      page.getByRole('heading', { name: emptyTitle, exact: true }),
+    ).toHaveCount(0);
   }
-  for (const [title, color] of [
-    ['Verdict', 'rgb(244, 252, 248)'],
-    ['Hard stops', 'rgb(255, 247, 251)'],
-    ['Decision-changing questions', 'rgb(255, 250, 234)'],
-    ['Concerns to weigh', 'rgb(255, 250, 253)'],
-    ['Strengths', 'rgb(250, 252, 255)'],
-    ['Role summary', 'rgb(250, 253, 253)'],
-    ['Compensation', 'rgb(250, 253, 253)'],
-    ['Schedule', 'rgb(250, 253, 253)'],
-  ]) {
+  await expect(page.locator('.report__vitals')).toHaveCSS(
+    'background-color',
+    'rgb(242, 246, 242)',
+  );
+  for (const vitalTitle of ['Compensation', 'Schedule', 'Role summary']) {
     await expect(
-      page.locator('.report__section--brief').filter({
-        has: page.getByRole('heading', { name: title, exact: true }),
-      }),
-    ).toHaveCSS('background-color', color);
+      page
+        .locator('.report__vitals')
+        .getByRole('heading', { name: vitalTitle, exact: true }),
+    ).toBeVisible();
   }
-  await expect(
-    page.locator('.report__labels').getByText('Recommendation: Skip'),
-  ).toHaveClass(/badge--skip/);
+  await expect(page.locator('.report__labels .badge')).toHaveText(
+    'Skip · Score 2 · High confidence',
+  );
+  await expect(page.locator('.report__labels .badge')).toHaveClass(
+    /badge--skip/,
+  );
   await expect(
     page.locator('.report-row__badges').getByText('Recommendation: Skip'),
   ).toHaveClass(/badge--skip/);
-  await expect(
-    page.locator('.report__labels').getByText('Confidence: high'),
-  ).toHaveClass(/badge--evidence/);
   await expect(
     page.getByRole('cell', { name: 'fail', exact: true }).locator('.badge'),
   ).toHaveClass(/badge--bad/);
@@ -355,8 +357,17 @@ test('production inbox displays and updates isolated saved reviews', {
   await page.getByRole('link', { name: /Production test engineer/ }).click();
   await expect(page).toHaveURL(`${base}/1`);
   await page.getByRole('button', { name: 'Hide', exact: true }).click();
-  await expect(page.getByText('No listings match your search.')).toBeVisible();
-  await expect(page).toHaveURL(`${base}/`);
+  await expect(page.getByText('No active listings yet.')).toBeVisible();
+  await expect(page).toHaveURL(`${base}/1`);
+  await expect(
+    page.getByRole('heading', { name: 'Production test engineer' }),
+  ).toBeVisible();
+  await expect(page.locator('.report__actions button')).toHaveText([
+    'Restore',
+    'Applied',
+    'Reject',
+    'Stale',
+  ]);
   const hiddenHtml = await (await fetch(`${base}/1`)).text();
   assert.ok(hiddenHtml.includes('Production test engineer'));
   assert.ok(hiddenHtml.includes('Restore'));

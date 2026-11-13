@@ -103,13 +103,28 @@ export function filteredInbox(
 ) {
   return store.readSnapshot(() => {
     const state = store.inboxState();
-    const defaultStatus =
-      selectedId === null
-        ? 'active'
-        : (store.getJob(selectedId)?.status ?? 'active');
+    const selectedJob =
+      selectedId === null ? undefined : store.reviewJob(selectedId);
+    const defaultStatus = selectedJob?.status ?? 'active';
     const filters = readFilters(params, defaultStatus);
     const all = listInbox(store, [filters.status]);
     const listings = all.filter((item) => matchesInboxFilters(item, filters));
+    if (
+      selectedJob &&
+      selectedJob.status !== filters.status &&
+      !listings.some((item) => item.id === selectedJob.id)
+    ) {
+      const selectedListing = toReviewListing(store, selectedJob);
+      if (
+        matchesInboxFilters(selectedListing, {
+          ...filters,
+          status: selectedListing.reviewStatus,
+        })
+      ) {
+        listings.push(selectedListing);
+        listings.sort((a, b) => b.id - a.id);
+      }
+    }
     return {
       listings,
       total: all.length,

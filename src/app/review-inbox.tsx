@@ -95,18 +95,26 @@ export function ReviewScreen({
   if (state.status === 'loading')
     return (
       <main className="review">
-        <h1>Job Hunter</h1>
-        <p role="status">Loading listings…</p>
+        <header className="review__header">
+          <h1 className="review__title">Job Hunter</h1>
+        </header>
+        <div className="review__state">
+          <p role="status">Loading listings…</p>
+        </div>
       </main>
     );
   if (state.status === 'error')
     return (
       <main className="review">
-        <h1>Job Hunter</h1>
-        <p role="alert">Could not load listings.</p>
-        <button type="button" className="button" onClick={onReload}>
-          Try again
-        </button>
+        <header className="review__header">
+          <h1 className="review__title">Job Hunter</h1>
+        </header>
+        <div className="review__state">
+          <p role="alert">Could not load listings.</p>
+          <button type="button" className="button" onClick={onReload}>
+            Try again
+          </button>
+        </div>
       </main>
     );
   return (
@@ -167,7 +175,7 @@ const assessmentColors = {
   preferred: 'neutral',
   unspecified: 'neutral',
   not_stated: 'neutral',
-  explicit_gap: 'neutral',
+  explicit_gap: 'bad',
 } as const;
 
 function AssessmentBadge({ value }: { value: keyof typeof assessmentColors }) {
@@ -192,7 +200,6 @@ function sourceUrl(value: string): string | null {
 }
 
 function Points({ items }: { items: string[] }) {
-  if (!items.length) return <p className="report__muted">None recorded.</p>;
   return (
     <ul className="report__points">
       {items.map((item, index) => (
@@ -204,28 +211,55 @@ function Points({ items }: { items: string[] }) {
   );
 }
 
+const statusActions: ReadonlyArray<{
+  status: ReviewStatus;
+  label: string;
+}> = [
+  { status: 'active', label: 'Restore' },
+  { status: 'applied', label: 'Applied' },
+  { status: 'hidden', label: 'Hide' },
+  { status: 'rejected', label: 'Reject' },
+  { status: 'stale', label: 'Stale' },
+];
+
 function Brief({
   title,
   children,
   kind = 'confidence',
+  verdict,
 }: {
   title: string;
   children: ReactNode;
-  kind?:
-    | 'confidence'
-    | 'verdict'
-    | 'hard-stops'
-    | 'questions'
-    | 'concerns'
-    | 'strengths';
+  kind?: 'confidence' | 'verdict' | 'hard-stops' | 'questions';
+  verdict?: Assessment['verdict'];
 }) {
+  const verdictClass = verdict
+    ? ` report__section--verdict-${verdict.toLowerCase()}`
+    : '';
   return (
     <section
-      className={`report__section report__section--brief report__section--${kind}`}
+      className={`report__section report__section--brief report__section--${kind}${verdictClass}`}
     >
       <h3 className="report__section-title">{title}</h3>
       {children}
     </section>
+  );
+}
+
+function ReportSummaryBadge({ listing }: { listing: ReviewListing }) {
+  const report = listing.assessment;
+  if (!report) {
+    return (
+      <span className={`badge badge--${processingColors[listing.processing]}`}>
+        {processingLabels[listing.processing]}
+      </span>
+    );
+  }
+  const confidence = `${report.confidence[0].toUpperCase()}${report.confidence.slice(1)}`;
+  return (
+    <span className={`badge badge--${report.verdict.toLowerCase()}`}>
+      {`${report.verdict} · Score ${report.score} · ${confidence} confidence`}
+    </span>
   );
 }
 
@@ -297,22 +331,7 @@ function Report({
           <span>Found: {relativeDate(listing.foundAt, now)}</span>
         </div>
         <div className="report__labels">
-          <span
-            className={`badge badge--${processingColors[listing.processing]}`}
-          >
-            {processingLabels[listing.processing]}
-          </span>
-          {report && (
-            <>
-              <span className={`badge badge--${report.verdict.toLowerCase()}`}>
-                Recommendation: {report.verdict}
-              </span>
-              <span className="badge">Evaluation score: {report.score}</span>
-              <span className="badge badge--evidence">
-                Confidence: {report.confidence}
-              </span>
-            </>
-          )}
+          <ReportSummaryBadge listing={listing} />
         </div>
       </header>
       <div className="report__toolbar">
@@ -327,63 +346,23 @@ function Report({
               View
             </a>
           ) : (
-            <span>Source link unavailable</span>
+            <span className="report__unavailable">Source link unavailable</span>
           )}
-          {listing.reviewStatus === 'active' ? (
-            <>
+          {statusActions
+            .filter((item) => item.status !== listing.reviewStatus)
+            .map((item) => (
               <button
+                key={item.status}
                 type="button"
                 className="button"
                 disabled={busy}
                 onClick={() =>
-                  void action(() => onStatusChange(listing.id, 'applied'))
+                  void action(() => onStatusChange(listing.id, item.status))
                 }
               >
-                Applied
+                {item.label}
               </button>
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() =>
-                  void action(() => onStatusChange(listing.id, 'hidden'))
-                }
-              >
-                Hide
-              </button>
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() =>
-                  void action(() => onStatusChange(listing.id, 'rejected'))
-                }
-              >
-                Reject
-              </button>
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() =>
-                  void action(() => onStatusChange(listing.id, 'stale'))
-                }
-              >
-                Stale
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() =>
-                void action(() => onStatusChange(listing.id, 'active'))
-              }
-            >
-              Restore
-            </button>
-          )}
+            ))}
           {listing.reviewStatus === 'active' &&
             listing.processing === 'failed' && (
               <button
@@ -397,54 +376,86 @@ function Report({
             )}
         </div>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="report__error" role="alert">
+          {error}
+        </p>
+      )}
       {!report ? (
         <EvaluationState listing={listing} />
       ) : (
         <section className="report__body" aria-label="Evaluation brief">
-          <Brief title="Verdict" kind="verdict">
-            <p className="report__verdict">{report.verdict_reason}</p>
-          </Brief>
-          <Brief title="Hard stops" kind="hard-stops">
-            <Points items={report.hard_stops} />
-          </Brief>
-          <Brief title="Decision-changing questions" kind="questions">
-            <Points items={report.decision_changing_questions} />
-          </Brief>
-          <div className="report__comparison">
-            <Brief title="Concerns to weigh" kind="concerns">
-              <Points items={report.concerns} />
-            </Brief>
-            <Brief title="Strengths" kind="strengths">
-              <Points items={report.strengths} />
-            </Brief>
+          <div className="report__section report__brief-grid">
+            <div className="report__decision-stream">
+              <Brief
+                title={`Verdict — ${report.verdict} (${report.score}/5)`}
+                kind="verdict"
+                verdict={report.verdict}
+              >
+                <p className="report__verdict">{report.verdict_reason}</p>
+              </Brief>
+              {report.hard_stops.length > 0 && (
+                <Brief title="Hard stops" kind="hard-stops">
+                  <Points items={report.hard_stops} />
+                </Brief>
+              )}
+              {report.decision_changing_questions.length > 0 && (
+                <Brief title="Decision-changing questions" kind="questions">
+                  <Points items={report.decision_changing_questions} />
+                </Brief>
+              )}
+              {report.strengths.length > 0 && (
+                <section className="report__fit-group report__fit-group--strengths">
+                  <h3 className="report__section-title report__fit-title">
+                    Strengths
+                  </h3>
+                  <Points items={report.strengths} />
+                </section>
+              )}
+              {report.concerns.length > 0 && (
+                <section className="report__fit-group report__fit-group--concerns">
+                  <h3 className="report__section-title report__fit-title">
+                    Concerns to weigh
+                  </h3>
+                  <Points items={report.concerns} />
+                </section>
+              )}
+            </div>
+            <div className="report__vitals">
+              <section className="report__vital">
+                <h3 className="report__section-title report__vital-title">
+                  Compensation
+                </h3>
+                <p className="report__verdict">
+                  {label(report.compensation.advertised)}
+                </p>
+                <p className="report__detail">
+                  Compared with profile: {label(report.compensation.vs_profile)}
+                </p>
+              </section>
+              <section className="report__vital">
+                <h3 className="report__section-title report__vital-title">
+                  Schedule
+                </h3>
+                <p className="report__verdict">
+                  Manila time: {label(report.schedule_manila)}
+                </p>
+              </section>
+              <section className="report__vital">
+                <h3 className="report__section-title report__vital-title">
+                  Role summary
+                </h3>
+                <p className="report__verdict">{report.summary}</p>
+                <p className="report__detail">
+                  Company: {label(report.company)} · Role: {label(report.role)}
+                </p>
+              </section>
+            </div>
           </div>
-          <Brief title="Role summary">
-            <div>
-              <p className="report__verdict">{report.summary}</p>
-              <p className="report__detail">
-                Company: {label(report.company)} · Role: {label(report.role)}
-              </p>
-            </div>
-          </Brief>
-          <Brief title="Compensation">
-            <div>
-              <p className="report__verdict">
-                {label(report.compensation.advertised)}
-              </p>
-              <p className="report__detail">
-                Compared with profile: {label(report.compensation.vs_profile)}
-              </p>
-            </div>
-          </Brief>
-          <Brief title="Schedule">
-            <p className="report__verdict">
-              Manila time: {label(report.schedule_manila)}
-            </p>
-          </Brief>
           <details className="report__section report__disclosure" open>
             <summary className="report__section-title">
-              Eligibility · {report.eligibility.length} checks
+              Eligibility · {report.eligibility.length}{' '}
+              {report.eligibility.length === 1 ? 'check' : 'checks'}
             </summary>
             <div className="report__table-scroll">
               <table className="report__table">
@@ -593,6 +604,62 @@ function SearchInput({
   );
 }
 
+function statusForSelected(
+  listings: ReviewListing[],
+  selected: number | null,
+): ReviewStatus {
+  return (
+    listings.find((item) => item.id === selected)?.reviewStatus ?? 'active'
+  );
+}
+
+function initialRetainedId(
+  listings: ReviewListing[],
+  selected: number | null,
+  status: ReviewStatus,
+): number | null {
+  if (selected === null) return null;
+  const item = listings.find((entry) => entry.id === selected);
+  return item && item.reviewStatus !== status ? selected : null;
+}
+
+function resolveCurrentListing(
+  listings: ReviewListing[],
+  filtered: ReviewListing[],
+  filters: InboxFilters,
+  selected: number | null,
+  retainedId: number | null,
+): ReviewListing | undefined {
+  const inFiltered = filtered.find((item) => item.id === selected);
+  if (inFiltered) return inFiltered;
+  if (retainedId !== null && retainedId === selected) {
+    const retained = listings.find(
+      (item) =>
+        item.id === retainedId &&
+        matchesInboxFilters(item, {
+          ...filters,
+          status: item.reviewStatus,
+        }),
+    );
+    if (retained) return retained;
+  }
+  return filtered[0];
+}
+
+function emptyInboxMessage(
+  status: ReviewStatus,
+  query: string,
+  verdicts: Assessment['verdict'][],
+  minScore: string,
+): string {
+  const hasCriteriaFilters =
+    Boolean(query.trim()) || verdicts.length > 0 || validScore(minScore);
+  if (hasCriteriaFilters) return 'No listings match your search.';
+  return status === 'active'
+    ? 'No active listings yet.'
+    : 'No listings in this view.';
+}
+
 export function ReviewInbox({
   listings,
   total,
@@ -606,13 +673,28 @@ export function ReviewInbox({
   addControl,
   alertContent,
 }: ReviewInboxProps) {
-  const defaultStatus =
-    listings.find((item) => item.id === selectedId)?.reviewStatus ?? 'active';
+  const [localSelected, setLocalSelected] = useState<number | null>(null);
+  const selected = selectedId === undefined ? localSelected : selectedId;
+  const defaultStatusRef = useRef<{
+    id: number | null;
+    status: ReviewStatus;
+  }>({
+    id: selected,
+    status: statusForSelected(listings, selected),
+  });
+  if (defaultStatusRef.current.id !== selected) {
+    defaultStatusRef.current = {
+      id: selected,
+      status: statusForSelected(listings, selected),
+    };
+  }
+  const defaultStatus = defaultStatusRef.current.status;
   const [searchResetKey, setSearchResetKey] = useState(0);
   const filters = readFilters(new URLSearchParams(search), defaultStatus);
   const { query, status, verdicts, minScore } = filters;
-  const [localSelected, setLocalSelected] = useState<number | null>(null);
-  const selected = selectedId === undefined ? localSelected : selectedId;
+  const [retainedId, setRetainedId] = useState<number | null>(() =>
+    initialRetainedId(listings, selected, status),
+  );
   const currentTime = now ?? Date.now();
   function select(id: number | null, mode: 'push' | 'replace' = 'push') {
     if (onSelect) onSelect(id, mode);
@@ -639,6 +721,7 @@ export function ReviewInbox({
       url.searchParams.append('recommendation', verdict);
     if (validScore(next.minScore))
       url.searchParams.set('minScore', next.minScore);
+    setRetainedId(null);
     onSearchChange(url.search);
     if (!onSelect) setLocalSelected(null);
   }
@@ -646,14 +729,26 @@ export function ReviewInbox({
     updateFilters({ minScore: value }),
   );
   const filtered = filterListings(listings, filters);
-  const current = filtered.find((item) => item.id === selected) ?? filtered[0];
+  const current = resolveCurrentListing(
+    listings,
+    filtered,
+    filters,
+    selected,
+    retainedId,
+  );
+  const emptyCopy = emptyInboxMessage(status, query, verdicts, minScore);
   useEffect(() => {
     if (!onSelect) return;
     const currentId = current?.id ?? null;
     if (selected !== currentId) onSelect(currentId, 'replace');
   }, [current?.id, filtered, listings, onSelect, selected, status]);
+  const hasActivePopoverFilters =
+    status !== 'active' || verdicts.length > 0 || validScore(minScore);
   return (
     <main className="review">
+      <a className="skip-link" href="#report-details">
+        Skip to job report
+      </a>
       <header className="review__header">
         <h1 className="review__title">Job Hunter</h1>
         {addControl}
@@ -676,8 +771,18 @@ export function ReviewInbox({
                   className="filters__toggle"
                   aria-label="Filters"
                   title="Filters"
+                  data-active={hasActivePopoverFilters ? '' : undefined}
                 >
-                  ☰
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                  >
+                    <path d="M3 5h14M6 10h8M9 15h2" />
+                  </svg>
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Content
@@ -812,6 +917,7 @@ export function ReviewInbox({
                       )
                         return;
                       event.preventDefault();
+                      setRetainedId(null);
                       select(item.id);
                     }}
                   >
@@ -849,7 +955,7 @@ export function ReviewInbox({
                 </li>
               ))
             ) : (
-              <li className="empty">No listings match your search.</li>
+              <li className="empty">{emptyCopy}</li>
             )}
           </ul>
         </aside>
@@ -863,8 +969,10 @@ export function ReviewInbox({
               key={current.id}
               listing={current}
               onStatusChange={async (id, nextStatus) => {
+                defaultStatusRef.current = { id, status };
+                setRetainedId(id);
+                if (selected !== id) select(id, 'replace');
                 await onStatusChange(id, nextStatus);
-                if (selected !== null) select(null, 'replace');
               }}
               onRetry={onRetry}
               now={currentTime}

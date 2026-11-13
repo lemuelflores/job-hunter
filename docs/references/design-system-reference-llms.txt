@@ -18,7 +18,7 @@ Typography & Layout:
 - Responsive breakpoints:
   - `@media (max-width: 1000px)`: left column narrows to `290px`, compact report padding (`18px`)
   - `@media (max-width: 760px)`: single-column stack, auto height, `.inbox` capped at `max-height: 380px`
-  - `@container (max-width: 600px)` on `.report`: `.report__comparison` and `.report__section--brief` stack into single column
+  - `@container (max-width: 600px)` on `.report`: `.report__brief-grid` stacks into a single column
 
 Core Component Classes & Primitives:
 - Radix primitives: `@radix-ui/react-dialog` (`.add-dialog`, `.add-dialog__overlay`) and `@radix-ui/react-popover` (`.filters__panel`, `.notifications`)
@@ -28,8 +28,9 @@ Core Component Classes & Primitives:
   - `.badge--maybe`, `.badge--warning`: amber (`#76530d` on `#fff5d9`)
   - `.badge--skip`, `.badge--bad`: red (`#863333` on `#fceaea`)
   - `.badge--evidence`, `.badge--info`: blue (`#315d77` on `#e9f3f8`)
-- Report brief callouts (`.report__section--brief`):
-  - `--verdict`, `--hard-stops`, `--concerns`, `--strengths`, `--confidence`, `--questions`
+- Report brief layout (`.report__brief-grid`):
+  - Left column (`.report__decision-stream`): borderless `.report__section--brief` callouts (`--verdict`, `--verdict-apply`, `--verdict-maybe`, `--verdict-skip`, `--hard-stops`, `--questions`, `--confidence`) and unboxed `.report__fit-group` (`--strengths`, `--concerns`) bullet lists
+  - Right column (`.report__vitals`): neutral paper sidebar with `.report__vital` sections (`Compensation`, `Schedule`, `Role summary`)
 - Operational alerts: `.operational-alerts` / `.operational-alert` (top banner), `.notifications` (bell dropdown), `.notification-toast` (fixed bottom-right toast)
 
 Accessibility Expectations:

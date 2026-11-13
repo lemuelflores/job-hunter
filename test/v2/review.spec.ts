@@ -387,6 +387,16 @@ test('search and recommendation filters select a complete report', async ({
   page,
 }) => {
   await page.goto('/');
+  for (const emptyHeading of [
+    'Hard stops',
+    'Decision-changing questions',
+    'Strengths',
+    'Concerns to weigh',
+  ]) {
+    await expect(
+      page.getByRole('heading', { name: emptyHeading, exact: true }),
+    ).toHaveCount(0);
+  }
   await page.getByLabel('Find an evaluation').fill('Beta');
   await expect(page.getByRole('link', { name: /Beta/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /Alpha/ })).toHaveCount(0);
@@ -394,7 +404,19 @@ test('search and recommendation filters select a complete report', async ({
   await expect(
     page.getByRole('heading', { name: 'Platform engineer' }),
   ).toBeVisible();
-  await expect(page.getByText('explicit gap', { exact: true })).toBeVisible();
+  for (const populatedHeading of [
+    'Hard stops',
+    'Decision-changing questions',
+    'Strengths',
+    'Concerns to weigh',
+  ]) {
+    await expect(
+      page.getByRole('heading', { name: populatedHeading, exact: true }),
+    ).toBeVisible();
+  }
+  const explicitGap = page.getByText('explicit gap', { exact: true });
+  await expect(explicitGap).toBeVisible();
+  await expect(explicitGap).toHaveClass(/badge--bad/);
   await expect(page.getByText('Not stated').first()).toBeVisible();
   await page.getByLabel('Find an evaluation').clear();
   await page.getByLabel('Filters').click();
@@ -434,15 +456,15 @@ test('fixture actions hide and restore without losing saved assessment', async (
   await page.getByRole('link', { name: /Alpha/ }).click();
   await page.getByRole('button', { name: 'Hide', exact: true }).click();
   await expect(page.getByRole('link', { name: /Alpha/ })).toHaveCount(0);
-  await page.getByLabel('Filters').click();
-  await page.getByLabel('Review status').selectOption('hidden');
-  await page.getByLabel('Filters').click();
-  await page.getByRole('link', { name: /Alpha/ }).click();
+  await expect(page.getByText('Strong match for the role.')).toBeVisible();
+  await expect(page.locator('.report__actions button')).toHaveText([
+    'Restore',
+    'Applied',
+    'Reject',
+    'Stale',
+  ]);
   await page.getByRole('button', { name: 'Restore' }).click();
-  await page.getByLabel('Filters').click();
-  await page.getByLabel('Review status').selectOption('active');
-  await page.getByLabel('Filters').click();
-  await page.getByRole('link', { name: /Alpha/ }).click();
+  await expect(page.getByRole('link', { name: /Alpha/ })).toBeVisible();
   await expect(page.getByText('Strong match for the role.')).toBeVisible();
 });
 
@@ -586,6 +608,12 @@ test('loading and failed requests are distinguishable from an empty inbox', asyn
   await page.goto('/?state=error');
   await expect(page.getByRole('alert')).toHaveText('Could not load listings.');
   await page.goto('/?state=empty');
+  await expect(page.getByText('No active listings yet.')).toBeVisible();
+  await page.getByLabel('Filters').click();
+  await page.getByLabel('Review status').selectOption('hidden');
+  await page.getByLabel('Filters').click();
+  await expect(page.getByText('No listings in this view.')).toBeVisible();
+  await page.goto('/?q=nonexistent');
   await expect(page.getByText('No listings match your search.')).toBeVisible();
 });
 

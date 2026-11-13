@@ -39,6 +39,7 @@ time across product domains and architectural layers.
 | 2026-11-12 | Operational alerts & notifications (`docs/exec-plans/operational-alerts.md`) | 100% | 0 | 0 | Default Node suite, isolated Redis queue suite, and production browser tests passed. |
 | 2026-11-12 | Real-time SSE inbox (`docs/exec-plans/realtime-inbox.md`) | 100% | 0 | 0 | Replaced 5s HTTP polling with SQLite-revision SSE stream; all Node, queue, and browser suites passed. |
 | 2026-11-13 | Independent web Redis health check (`docs/exec-plans/web-redis-health.md`) | 100% | 0 | 0 | Typecheck, Biome check, 499 Node tests, and production browser suite passed. |
+| 2026-11-13 | Two-zone report brief & persistent selection across status changes (`docs/exec-plans/completed/2026-11-13-inbox-report-and-triage-ux.md`) | 100% | 0 | 0 | Typecheck, Biome check, `impeccable detect` (0 findings), 511 Node tests, 40 Playwright UI tests, and 21 production Next.js browser tests passed. |
 
 ## Simplification Log
 

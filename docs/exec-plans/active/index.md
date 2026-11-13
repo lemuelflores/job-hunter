@@ -11,7 +11,7 @@ work from the repository alone.
 
 ## Current Active Plans
 
-- None currently in flight.
+None currently active.
 
 ## Notes
 

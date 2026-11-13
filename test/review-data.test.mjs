@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { listInbox } from '../src/app/review-data.ts';
+import { filteredInbox, listInbox } from '../src/app/review-data.ts';
 import { SqliteStore } from '../src/infra/sqlite.ts';
 import { assessment, result } from './fixtures/workflow.mjs';
 
@@ -56,4 +56,35 @@ test('an older listing without an assessment stage is not queued or failed', asy
   const [job] = listInbox(store);
   assert.equal(job.processing, 'not_scheduled');
   assert.equal(job.error, null);
+});
+
+test('filteredInbox retains a selected listing whose status differs from the active status filter without inflating bucket total', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.saveResults([result(1), result(2)]);
+  store.saveListingText(1, 'First text');
+  store.saveAssessment(1, assessment);
+  store.setReviewStatus('1', 'hidden');
+
+  const snapshot = filteredInbox(
+    store,
+    new URLSearchParams('status=active'),
+    1,
+  );
+  assert.equal(snapshot.total, 1);
+  assert.deepEqual(
+    snapshot.listings.map((item) => [item.id, item.reviewStatus]),
+    [
+      [2, 'active'],
+      [1, 'hidden'],
+    ],
+  );
+
+  const nonMatchingQuery = filteredInbox(
+    store,
+    new URLSearchParams('status=active&q=nomatch'),
+    1,
+  );
+  assert.equal(nonMatchingQuery.total, 1);
+  assert.deepEqual(nonMatchingQuery.listings, []);
 });

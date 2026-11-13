@@ -68,7 +68,15 @@ const initial: ReviewListing[] = [
     foundAt: '2026-01-02',
     reviewStatus: 'active',
     processing: 'complete',
-    assessment: { ...assessment, verdict: 'Maybe', score: 3.5 },
+    assessment: {
+      ...assessment,
+      verdict: 'Maybe',
+      score: 3.5,
+      hard_stops: ['Requires US work authorization'],
+      decision_changing_questions: ['Is 4-hour Pacific overlap mandatory?'],
+      strengths: ['Strong distributed systems background'],
+      concerns: ['On-call rotation frequency is unspecified'],
+    },
     error: null,
   },
   {

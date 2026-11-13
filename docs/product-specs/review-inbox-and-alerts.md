@@ -18,9 +18,9 @@ failure alerts.
 
 1. Initial load fetches `GET /api/inbox` with the current URL filter parameters (`status`, `q`, `rec`, `score`). Default `status` is `'active'` (or the selected listing's status when navigating directly to `/<id>`).
 2. Left column displays matching listings with company, role title, relative posted/found dates, verdict badge (`Apply`/`Maybe`/`Skip`), score badge, or processing state badge (`waiting`, `failed`, `unavailable`, `not_scheduled`).
-3. Selecting a listing renders its full assessment report in the right column (`summary`, `verdict_reason`, `hard_stops`, `strengths` vs. `concerns`, `confidence`, `decision_changing_questions`, `compensation`, `eligibility` table, `requirements` table) and toolbar actions:
-   - Status transitions (`Apply` -> `'applied'`, `Hide` -> `'hidden'`, `Reject` -> `'rejected'`, `Restore` -> `'active'`) via `POST /api/inbox/status`.
-   - `Open listing` external link.
+3. Selecting a listing renders its full assessment report in the right column—using a two-zone asymmetric brief (`.report__brief-grid`: borderless `Verdict` and non-empty `Hard stops` / `Decision-changing questions` callouts plus unboxed `Strengths` and `Concerns to weigh` lists on the left, paired with a neutral `.report__vitals` sidebar for `Compensation`, `Schedule`, and `Role summary` on the right, omitting empty sections) above the full-width `Eligibility` and `Requirements` tables—and toolbar actions:
+   - Status transitions (`Applied` -> `'applied'`, `Hide` -> `'hidden'`, `Reject` -> `'rejected'`, `Stale` -> `'stale'`, `Restore` -> `'active'`, omitting the listing's current status) via `POST /api/inbox/status`. Changing status removes the listing from the left-column list if it no longer matches the active `status` filter while keeping its report open and actionable in the right pane.
+   - `View` external listing link.
    - `Retry` button (`POST /api/inbox/retry`) when `processing === 'failed'`.
 
 ### 2. Real-Time SSE Updates (`src/app/inbox-stream.ts`, `src/app/live-inbox.tsx`)

@@ -61,9 +61,13 @@ async function fetchInbox(
   signal: AbortSignal,
   search: string,
   selectedId: number | null,
+  defaultStatus?: ReviewStatus,
 ): Promise<InboxSnapshot> {
   const params = new URLSearchParams(search);
   if (selectedId !== null) params.set('selectedId', String(selectedId));
+  if (defaultStatus && !params.has('status')) {
+    params.set('status', defaultStatus);
+  }
   const response = await fetch(`/api/inbox?${params}`, {
     signal,
     cache: 'no-store',
@@ -150,14 +154,21 @@ function advanceCursor(
   return current;
 }
 
-function activeFiltersFor(
-  listings: ReviewListing[],
-  selectedId: number | null,
-  search: string,
-) {
-  const defaultStatus =
-    listings.find((item) => item.id === selectedId)?.reviewStatus ?? 'active';
+function activeFiltersFor(search: string, defaultStatus: ReviewStatus) {
   return readFilters(new URLSearchParams(search), defaultStatus);
+}
+
+function matchesOrSelected(
+  item: ReviewListing,
+  filters: ReturnType<typeof activeFiltersFor>,
+  selectedId: number | null,
+): boolean {
+  if (matchesInboxFilters(item, filters)) return true;
+  if (item.id !== selectedId) return false;
+  return matchesInboxFilters(item, {
+    ...filters,
+    status: item.reviewStatus,
+  });
 }
 
 function upsertOrDiscardListing(
@@ -165,12 +176,13 @@ function upsertOrDiscardListing(
   incoming: ReviewListing,
   selectedId: number | null,
   search: string,
+  defaultStatus: ReviewStatus,
   totals: StatusTotals | null,
   cursor: InboxCursor | null,
 ): ReviewLoadState {
   if (current.status !== 'ready') return current;
-  const filters = activeFiltersFor(current.listings, selectedId, search);
-  const matches = matchesInboxFilters(incoming, filters);
+  const filters = activeFiltersFor(search, defaultStatus);
+  const matches = matchesOrSelected(incoming, filters, selectedId);
   const exists = current.listings.some((item) => item.id === incoming.id);
   let listings = current.listings;
   if (matches && exists) {
@@ -207,18 +219,21 @@ function buildSnapshotListings(
   latestById: Map<number, ReviewListing>,
   selectedId: number | null,
   filterQuery: string,
+  defaultStatus: ReviewStatus,
 ): { listings: ReviewListing[]; status: ReviewStatus } {
   recordLatestListings(latestById, inbox.listings);
-  const filters = activeFiltersFor(inbox.listings, selectedId, filterQuery);
+  const filters = activeFiltersFor(filterQuery, defaultStatus);
   const byId = new Map<number, ReviewListing>();
   for (const item of inbox.listings) {
     const latest = latestById.get(item.id) ?? item;
-    if (matchesInboxFilters(latest, filters)) byId.set(latest.id, latest);
+    if (matchesOrSelected(latest, filters, selectedId)) {
+      byId.set(latest.id, latest);
+    }
   }
   const snapshotRevision = inbox.cursor?.revision ?? Number.MAX_SAFE_INTEGER;
   for (const item of latestById.values()) {
-    if (item.revision <= snapshotRevision) continue;
-    if (matchesInboxFilters(item, filters)) byId.set(item.id, item);
+    if (item.revision <= snapshotRevision && item.id !== selectedId) continue;
+    if (matchesOrSelected(item, filters, selectedId)) byId.set(item.id, item);
     else byId.delete(item.id);
   }
   return {
@@ -257,6 +272,66 @@ function mergeUniqueToasts(
   return unique.length ? [...current, ...unique] : current;
 }
 
+interface DefaultStatusState {
+  id: number | null;
+  status: ReviewStatus;
+  resolved: boolean;
+}
+
+function parseSelectedId(pathname: string): number | null {
+  return /^\/[1-9]\d*$/.test(pathname) ? Number(pathname.slice(1)) : null;
+}
+
+function initialDefaultStatus(
+  initialState: ReviewLoadState,
+  selectedId: number | null,
+): DefaultStatusState {
+  if (initialState.status !== 'ready') {
+    return { id: selectedId, status: 'active', resolved: false };
+  }
+  const found = initialState.listings.find((item) => item.id === selectedId);
+  return {
+    id: selectedId,
+    status: found?.reviewStatus ?? 'active',
+    resolved: true,
+  };
+}
+
+function syncDefaultStatus(
+  current: DefaultStatusState,
+  selectedId: number | null,
+  latestById: Map<number, ReviewListing>,
+  state: ReviewLoadState,
+): DefaultStatusState {
+  if (current.id === selectedId) return current;
+  const fromLatest =
+    selectedId !== null ? latestById.get(selectedId) : undefined;
+  const fromState =
+    state.status === 'ready'
+      ? state.listings.find((item) => item.id === selectedId)
+      : undefined;
+  const known = fromLatest ?? fromState;
+  return {
+    id: selectedId,
+    status: known?.reviewStatus ?? 'active',
+    resolved: Boolean(known) || selectedId === null,
+  };
+}
+
+function resolveSnapshotDefaultStatus(
+  current: DefaultStatusState,
+  selectedId: number | null,
+  listings: ReviewListing[],
+): DefaultStatusState {
+  if (current.resolved || current.id !== selectedId) return current;
+  const found = listings.find((item) => item.id === selectedId);
+  return {
+    id: selectedId,
+    status: found?.reviewStatus ?? 'active',
+    resolved: true,
+  };
+}
+
 export function LiveInbox({
   initialState,
   initialNow,
@@ -268,9 +343,7 @@ export function LiveInbox({
   const [now, setNow] = useState(initialNow);
   const pathname = usePathname();
   const search = useSearchParams().toString();
-  const selectedId = /^\/[1-9]\d*$/.test(pathname)
-    ? Number(pathname.slice(1))
-    : null;
+  const selectedId = parseSelectedId(pathname);
   const [refreshError, setRefreshError] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -293,6 +366,15 @@ export function LiveInbox({
         ? initialState.listings.map((item) => [item.id, item])
         : [],
     ),
+  );
+  const defaultStatusRef = useRef<DefaultStatusState>(
+    initialDefaultStatus(initialState, selectedId),
+  );
+  defaultStatusRef.current = syncDefaultStatus(
+    defaultStatusRef.current,
+    selectedId,
+    latestListingsRef.current,
+    state,
   );
   const totalsRef = useRef<StatusTotals | null>(null);
   const seenRef = useRef<number | null>(null);
@@ -339,6 +421,7 @@ export function LiveInbox({
           incoming,
           selectedIdRef.current,
           searchRef.current,
+          defaultStatusRef.current.status,
           totalsRef.current,
           cursorRef.current,
         ),
@@ -353,9 +436,8 @@ export function LiveInbox({
     setState((current) => {
       if (current.status !== 'ready') return current;
       const filters = activeFiltersFor(
-        current.listings,
-        selectedIdRef.current,
         searchRef.current,
+        defaultStatusRef.current.status,
       );
       return { ...current, total: totals[filters.status] };
     });
@@ -364,11 +446,17 @@ export function LiveInbox({
   const applySnapshot = useCallback(
     (inbox: InboxSnapshot, filterQuery: string) => {
       cursorRef.current = advanceCursor(cursorRef.current, inbox.cursor);
+      defaultStatusRef.current = resolveSnapshotDefaultStatus(
+        defaultStatusRef.current,
+        selectedIdRef.current,
+        inbox.listings,
+      );
       const { listings, status } = buildSnapshotListings(
         inbox,
         latestListingsRef.current,
         selectedIdRef.current,
         filterQuery,
+        defaultStatusRef.current.status,
       );
       const total = totalsRef.current ? totalsRef.current[status] : inbox.total;
       applyNotifications(inbox.notifications, liveReadyRef.current);
@@ -444,6 +532,9 @@ export function LiveInbox({
           controller.signal,
           filterQuery,
           selectedIdRef.current,
+          defaultStatusRef.current.resolved
+            ? defaultStatusRef.current.status
+            : undefined,
         );
         if (isCurrent()) onSnapshotLoaded(inbox, filterQuery, fromReset);
       } catch {
