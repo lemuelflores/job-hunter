@@ -49,10 +49,7 @@ test('queue dispatch, recovery and process lifecycle', {
     const path = join(root, `${prefix}.sqlite`);
     const store = new SqliteStore(path);
     const queues = new ReviewQueues(redisUrl, prefix);
-    const googles = GOOGLE_ATS.map(
-      (ats) => new DiscoveryQueue(ats, redisUrl, prefix),
-    );
-    const google = googles.find((queue) => queue.target === 'greenhouse');
+    const google = new DiscoveryQueue('google', redisUrl, prefix);
     const freehire = new DiscoveryQueue('freehire', redisUrl, prefix);
     // Exhaust delivery once; test our bookkeeping, not BullMQ's retry engine.
     for (const queue of Object.values(queues.queues))
@@ -70,7 +67,6 @@ test('queue dispatch, recovery and process lifecycle', {
       store,
       queues,
       google,
-      googles,
       freehire,
       ...external,
       releases,
@@ -81,13 +77,7 @@ test('queue dispatch, recovery and process lifecycle', {
           switch (stage) {
             case 'google':
               workers.push(
-                await startGoogleWorker(
-                  store,
-                  queues,
-                  google,
-                  profile,
-                  'greenhouse',
-                ),
+                await startGoogleWorker(store, queues, google, profile),
               );
               break;
             case 'freehire':
@@ -139,17 +129,13 @@ test('queue dispatch, recovery and process lifecycle', {
       await f.stop();
       await Promise.all(
         [
-          ...googles.map((queue) => queue.queue),
+          google.queue,
           freehire.queue,
           ...Object.values(queues.queues),
           queues.stale,
         ].map((queue) => queue.obliterate({ force: true })),
       );
-      await Promise.all([
-        queues.close(),
-        ...googles.map((queue) => queue.close()),
-        freehire.close(),
-      ]);
+      await Promise.all([queues.close(), google.close(), freehire.close()]);
       store.close();
     });
     return f;
@@ -181,8 +167,48 @@ test('queue dispatch, recovery and process lifecycle', {
         await until(() => started.length === 5);
       } finally {
         gate.resolve();
+        await worker.waitUntilReady().catch(() => {});
         await worker.close();
       }
+    },
+  );
+
+  await t.test(
+    'google discovery processes five ATS searches concurrently, retains the rest waiting and deduplicates per ATS',
+    async (t) => {
+      const gate = Promise.withResolvers();
+      const firstFive = Promise.withResolvers();
+      const started = [];
+      const f = fixture(t, async ({ url }) => {
+        if (url.hostname !== 'api.autom.dev') return undefined;
+        started.push(url.searchParams.get('query'));
+        if (started.length === 5) firstFive.resolve();
+        await gate.promise;
+        return Response.json({ organic_results: [] });
+      });
+      f.releases.push(gate.resolve);
+      await f.start(['google']);
+      assert.equal(await f.google.queue.getGlobalConcurrency(), 5);
+      await assert.rejects(f.google.enqueue(), /Invalid Google ATS target/);
+      const tasks = await Promise.all(
+        GOOGLE_ATS.map((ats) => f.google.enqueue(ats)),
+      );
+      await firstFive.promise;
+      assert.equal(started.length, 5);
+      const counts = await f.google.queue.getJobCounts('active', 'wait');
+      assert.equal(counts.active, 5);
+      assert.equal(counts.wait, GOOGLE_ATS.length - 5);
+      const duplicateActive = await f.google.enqueue(GOOGLE_ATS[0]);
+      const duplicateWaiting = await f.google.enqueue(GOOGLE_ATS.at(-1));
+      assert.equal(duplicateActive.id, tasks[0].id);
+      assert.equal(duplicateWaiting.id, tasks.at(-1).id);
+      assert.deepEqual(
+        await f.google.queue.getJobCounts('active', 'wait'),
+        counts,
+      );
+      gate.resolve();
+      await f.idle();
+      assert.equal(started.length, GOOGLE_ATS.length);
     },
   );
 
@@ -364,7 +390,7 @@ test('queue dispatch, recovery and process lifecycle', {
           : undefined,
       );
       await f.start(['google', ...stages]);
-      const task = await f.google.enqueue();
+      const task = await f.google.enqueue('greenhouse');
       await f.idle();
       assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
       assert.deepEqual(
@@ -431,7 +457,7 @@ test('queue dispatch, recovery and process lifecycle', {
       const task = await f.freehire.enqueue();
       assert.equal(task.opts.deduplication.id, 'freehire');
       assert.equal(
-        (await f.google.enqueue()).opts.deduplication.id,
+        (await f.google.enqueue('greenhouse')).opts.deduplication.id,
         'greenhouse',
       );
       await f.idle();
@@ -447,8 +473,9 @@ test('queue dispatch, recovery and process lifecycle', {
       );
       for (const queue of [f.google, f.freehire]) {
         assert.equal(queue.queue.jobsOpts.attempts, 1);
-        assert.equal(await queue.queue.getGlobalConcurrency(), 1);
       }
+      assert.equal(await f.google.queue.getGlobalConcurrency(), 5);
+      assert.equal(await f.freehire.queue.getGlobalConcurrency(), 1);
       assert.ok(
         f.output.some(
           (outcome) => outcome.source === 'freehire' && outcome.added === 1,
@@ -578,7 +605,7 @@ test('queue dispatch, recovery and process lifecycle', {
       delete process.env.FREEHIRE_CRON;
       try {
         const running = startDiscoveryScheduler({
-          google: [f.google],
+          google: f.google,
           freehire: f.freehire,
         });
         assert.deepEqual(
@@ -587,7 +614,7 @@ test('queue dispatch, recovery and process lifecycle', {
             {
               event: 'scheduler_scheduled',
               source: 'google',
-              worker: 'greenhouse',
+              worker: 'google',
               cron: '0 * * * *',
               timezone: 'UTC',
             },
@@ -608,7 +635,7 @@ test('queue dispatch, recovery and process lifecycle', {
         await running;
         f.output.length = 0;
         const independent = startDiscoveryScheduler({
-          google: [f.google],
+          google: f.google,
           freehire: f.freehire,
           googleCron: '0 0 1 1 *',
           freehireCron: '* * * * * *',
@@ -907,7 +934,7 @@ test('queue dispatch, recovery and process lifecycle', {
           await running;
         }
       });
-      await f.google.enqueue();
+      await f.google.enqueue('greenhouse');
       await until(() => assessmentStarted);
       await until(() => f.queues.stale.getJobScheduler('daily-stale-check'));
       await until(() => observer.getJob(2)?.listing_text != null);
@@ -945,17 +972,17 @@ test('queue dispatch, recovery and process lifecycle', {
     },
   );
 
-  for (const failing of [...GOOGLE_ATS, 'freehire', 'assessment']) {
+  for (const failing of ['google', 'freehire', 'assessment']) {
     await t.test(`CLI cleans up when ${failing} cannot start`, async (t) => {
       const f = fixture(t);
       const queues = new ReviewQueues(redisUrl, f.queues.prefix);
-      const discovery = [...GOOGLE_ATS, 'freehire'].map(
-        (target) => new DiscoveryQueue(target, redisUrl, f.google.prefix),
+      const discovery = ['google', 'freehire'].map(
+        (source) => new DiscoveryQueue(source, redisUrl, f.google.prefix),
       );
       const unavailable =
         failing === 'assessment'
           ? queues.queues.assessment
-          : discovery.find((queue) => queue.target === failing).queue;
+          : discovery.find((queue) => queue.source === failing).queue;
       await unavailable.waitUntilReady();
       await unavailable.close();
       const errors = [];
@@ -972,12 +999,12 @@ test('queue dispatch, recovery and process lifecycle', {
           createStore: async () => new SqliteStore(f.path),
           createReviewQueues: async () => queues,
           createDiscoveryQueue: async (source) =>
-            discovery.find((queue) => queue.target === source),
+            discovery.find((queue) => queue.source === source),
         }),
         1,
       );
       assert.ok(errors.some((message) => /closed/i.test(message)));
-      for (const queue of [...f.googles, f.freehire])
+      for (const queue of [f.google, f.freehire])
         assert.deepEqual(await queue.queue.getWorkers(), []);
       await Promise.all(discovery.map((queue) => queue.close()));
       assert.deepEqual(await f.queues.queues.crawl.getWorkers(), []);
@@ -1010,28 +1037,16 @@ test('queue dispatch, recovery and process lifecycle', {
           });
         }
       });
-      await f.start();
-      const queue = f.googles.find((queue) => queue.target === 'workable');
-      const worker = await startGoogleWorker(
-        f.store,
-        f.queues,
-        queue,
-        profile,
-        'workable',
-      );
-      try {
-        await queue.enqueue();
-        await until(() => Boolean(f.store.getAssessment(1)));
-        await f.idle();
-        assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
-        assert.equal(f.store.getJob(1).url, url);
-        assert.equal(f.store.getJob(1).posted_at, '2026-10-20T00:00:00.000Z');
-        assert.match(f.store.getJob(1).listing_text, /US Laravel role/);
-        assert.deepEqual(f.store.getAssessment(1).assessment, assessment);
-        assert.equal(f.requests.length, 3);
-      } finally {
-        await worker.close();
-      }
+      await f.start(['google', ...stages]);
+      await f.google.enqueue('workable');
+      await until(() => Boolean(f.store.getAssessment(1)));
+      await f.idle();
+      assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
+      assert.equal(f.store.getJob(1).url, url);
+      assert.equal(f.store.getJob(1).posted_at, '2026-10-20T00:00:00.000Z');
+      assert.match(f.store.getJob(1).listing_text, /US Laravel role/);
+      assert.deepEqual(f.store.getAssessment(1).assessment, assessment);
+      assert.equal(f.requests.length, 3);
     },
   );
 
@@ -1051,17 +1066,29 @@ test('queue dispatch, recovery and process lifecycle', {
         0,
       );
       assert.equal(f.requests.length, 0);
-      assert.ok(f.output[0].queued);
-      for (const queue of f.googles)
-        assert.equal(await queue.queue.getWaitingCount(), 1, queue.name);
+      assert.equal(f.output.length, GOOGLE_ATS.length);
+      assert.ok(
+        f.output.every((line) => line.source === 'google' && line.queued),
+      );
+      assert.equal(await f.google.queue.getWaitingCount(), GOOGLE_ATS.length);
+      f.output.length = 0;
       await f.start(['google']);
       await f.idle();
-      const end = f.output.find((event) => event.event === 'delivery_finished');
-      assert.equal(end.source, 'google');
-      assert.equal(end.outcome, 'discovery_complete');
-      assert.equal(end.added, 0);
-      assert.equal(end.pending, 0);
-      assert.equal(end.failure_count, 0);
+      const ends = f.output.filter(
+        (event) => event.event === 'delivery_finished',
+      );
+      assert.equal(ends.length, GOOGLE_ATS.length);
+      assert.deepEqual(
+        ends.map((event) => event.ats).sort(),
+        [...GOOGLE_ATS].sort(),
+      );
+      for (const end of ends) {
+        assert.equal(end.source, 'google');
+        assert.equal(end.outcome, 'discovery_complete');
+        assert.equal(end.added, 0);
+        assert.equal(end.pending, 0);
+        assert.equal(end.failure_count, 0);
+      }
     },
   );
 
@@ -1071,8 +1098,8 @@ test('queue dispatch, recovery and process lifecycle', {
       const f = fixture(t);
       const dependencies = {
         loadProfile: async () => profile,
-        createDiscoveryQueue: async (ats) =>
-          new DiscoveryQueue(ats, redisUrl, f.google.prefix),
+        createDiscoveryQueue: async (source) =>
+          new DiscoveryQueue(source, redisUrl, f.google.prefix),
         createStore: async () => assert.fail('database'),
         createLlm: () => assert.fail('model'),
       };
@@ -1081,31 +1108,36 @@ test('queue dispatch, recovery and process lifecycle', {
           await main(['fetch', 'google', '--ats', ats], dependencies),
           0,
         );
-        for (const queue of f.googles) {
-          assert.equal(queue.queue.name, queue.target);
-          assert.equal(
-            await queue.queue.getWaitingCount(),
-            queue.target === ats ? 1 : 0,
-          );
-          if (queue.target === ats) await queue.queue.drain();
-        }
+        assert.equal(f.google.queue.name, 'google');
+        const waiting = await f.google.queue.getWaiting();
+        assert.equal(waiting.length, 1);
+        assert.equal(waiting[0].name, ats);
+        assert.deepEqual(waiting[0].data, { ats });
+        assert.equal(waiting[0].opts.deduplication.id, ats);
+        await f.google.queue.drain();
       }
       const errors = [];
       t.mock.method(console, 'error', (message) => errors.push(message));
       assert.equal(
         await main(['fetch', 'google'], {
           ...dependencies,
-          createDiscoveryQueue: async (ats) => {
-            if (ats === 'ashby') throw new Error('fixture unavailable');
-            return dependencies.createDiscoveryQueue(ats);
+          createDiscoveryQueue: async (source) => {
+            const queue = await dependencies.createDiscoveryQueue(source);
+            const enqueue = queue.enqueue.bind(queue);
+            queue.enqueue = async (ats) => {
+              if (ats === 'ashby') throw new Error('fixture unavailable');
+              return enqueue(ats);
+            };
+            return queue;
           },
         }),
         1,
       );
-      assert.equal(await f.googles[0].queue.getWaitingCount(), 0);
-      assert.equal(await f.googles[1].queue.getWaitingCount(), 1);
-      assert.equal(await f.googles[2].queue.getWaitingCount(), 1);
-      assert.equal(await f.googles[3].queue.getWaitingCount(), 1);
+      const waiting = await f.google.queue.getWaiting();
+      assert.deepEqual(
+        waiting.map((job) => job.data.ats).sort(),
+        GOOGLE_ATS.filter((ats) => ats !== 'ashby').sort(),
+      );
       assert.match(errors[0], /ashby enqueue failed.*fixture unavailable/);
     },
   );
@@ -1128,36 +1160,28 @@ test('queue dispatch, recovery and process lifecycle', {
       });
       f.releases.push(gate.resolve);
       await f.start(stages);
-      const workers = [];
+      const worker = await startGoogleWorker(
+        f.store,
+        f.queues,
+        f.google,
+        profile,
+      );
       try {
-        for (const queue of f.googles)
-          workers.push(
-            await startGoogleWorker(
-              f.store,
-              f.queues,
-              queue,
-              profile,
-              queue.target,
-            ),
-          );
-        assert.deepEqual(
-          workers.map((worker) => worker.name),
-          GOOGLE_ATS,
-        );
-        assert.deepEqual(
-          workers.map((worker) => worker.opts.name),
-          GOOGLE_ATS,
-        );
+        assert.equal(worker.name, 'google');
+        assert.equal(worker.opts.name, 'google');
+        assert.equal(worker.opts.concurrency, 5);
         const tasks = await Promise.all(
-          f.googles.map((queue) => queue.enqueue()),
+          GOOGLE_ATS.map((ats) => f.google.enqueue(ats)),
         );
         await until(() => ashbyStarted && Boolean(f.store.getAssessment(1)));
-        await until(() =>
-          f.output.some(
-            (event) =>
-              event.worker === 'lever' &&
-              event.outcome === 'discovery_complete',
-          ),
+        await until(
+          () =>
+            f.output.filter(
+              (event) =>
+                event.source === 'google' &&
+                event.outcome === 'discovery_complete',
+            ).length ===
+            GOOGLE_ATS.length - 1,
         );
         assert.equal(await tasks[0].getState(), 'active');
         assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
@@ -1173,7 +1197,8 @@ test('queue dispatch, recovery and process lifecycle', {
         assert.equal(failed.attempt_limit, 1);
       } finally {
         gate.resolve();
-        await Promise.all(workers.map((worker) => worker.close()));
+        await worker.waitUntilReady().catch(() => {});
+        await worker.close();
       }
     },
   );
@@ -1182,9 +1207,13 @@ test('queue dispatch, recovery and process lifecycle', {
     'one Google tick submits sibling queues despite a failed enqueue',
     async (t) => {
       const f = fixture(t);
-      f.googles[0].queue.jobsOpts.sizeLimit = 1;
+      const enqueue = f.google.enqueue.bind(f.google);
+      t.mock.method(f.google, 'enqueue', async (ats) => {
+        if (ats === 'ashby') throw new Error('ashby enqueue failed');
+        return enqueue(ats);
+      });
       const scheduled = startDiscoveryScheduler({
-        google: f.googles,
+        google: f.google,
         freehire: f.freehire,
         googleCron: '* * * * * *',
         freehireCron: '* * * * * *',
@@ -1192,9 +1221,8 @@ test('queue dispatch, recovery and process lifecycle', {
       try {
         await until(
           async () =>
-            (await f.googles[1].queue.getWaitingCount()) === 1 &&
-            (await f.googles[2].queue.getWaitingCount()) === 1 &&
-            (await f.googles[3].queue.getWaitingCount()) === 1 &&
+            (await f.google.queue.getWaitingCount()) ===
+              GOOGLE_ATS.length - 1 &&
             (await f.freehire.queue.getWaitingCount()) === 1 &&
             f.output.some(
               (event) => event.worker === 'ashby' && event.outcome === 'failed',
@@ -1228,7 +1256,8 @@ test('queue dispatch, recovery and process lifecycle', {
       });
       try {
         await until(
-          async () => (await f.google.queue.getWaitingCount()) > 0,
+          async () =>
+            (await f.google.queue.getWaitingCount()) === GOOGLE_ATS.length,
           'CLI cron delivery',
         );
       } finally {
@@ -1239,14 +1268,16 @@ test('queue dispatch, recovery and process lifecycle', {
       f.output.length = 0;
       await f.start(['google']);
       await f.idle();
-      assert.deepEqual(
-        f.output.map((event) => event.event),
-        ['delivery_started', 'delivery_finished'],
+      const finished = f.output.filter(
+        (event) => event.event === 'delivery_finished',
       );
-      assert.equal(f.output[1].outcome, 'discovery_complete');
-      assert.equal(f.output[1].added, 0);
-      assert.equal(f.output[1].pending, 0);
-      assert.equal(f.output[1].failure_count, 0);
+      assert.equal(finished.length, GOOGLE_ATS.length);
+      for (const event of finished) {
+        assert.equal(event.outcome, 'discovery_complete');
+        assert.equal(event.added, 0);
+        assert.equal(event.pending, 0);
+        assert.equal(event.failure_count, 0);
+      }
     },
   );
 
@@ -1291,9 +1322,14 @@ test('queue dispatch, recovery and process lifecycle', {
         else process.env.GOOGLE_CRON = previous;
       });
       const running = main(['scheduler'], {
-        createDiscoveryQueue: async (target) => {
-          const queue = new DiscoveryQueue(target, redisUrl, f.google.prefix);
-          if (target === 'greenhouse') queue.queue.jobsOpts.sizeLimit = 1;
+        createDiscoveryQueue: async (source) => {
+          const queue = new DiscoveryQueue(source, redisUrl, f.google.prefix);
+          const enqueue = queue.enqueue.bind(queue);
+          queue.enqueue = async (ats) => {
+            if (ats === 'greenhouse')
+              throw new Error('greenhouse enqueue failed');
+            return enqueue(ats);
+          };
           return queue;
         },
         loadProfile: async () => profile,
@@ -1324,23 +1360,21 @@ test('queue dispatch, recovery and process lifecycle', {
     async (t) => {
       const f = fixture(t);
       await assert.rejects(
-        startDiscoveryScheduler({ google: [f.google], googleCron: 'invalid' }),
+        startDiscoveryScheduler({ google: f.google, googleCron: 'invalid' }),
         /GOOGLE_CRON/,
       );
       const scheduled = startDiscoveryScheduler({
-        google: [f.google],
+        google: f.google,
         googleCron: '* * * * * *',
       });
       try {
         assert.equal(await f.google.queue.getWaitingCount(), 0);
         await until(
           async () =>
-            (await f.google.queue.getWaitingCount()) > 0 &&
-            f.output.some(
-              (event) =>
-                event.event === 'scheduler_enqueue_finished' &&
-                event.worker === f.google.name,
-            ),
+            (await f.google.queue.getWaitingCount()) === GOOGLE_ATS.length &&
+            f.output.filter(
+              (event) => event.event === 'scheduler_enqueue_finished',
+            ).length === GOOGLE_ATS.length,
           'cron tick',
         );
       } finally {
@@ -1350,7 +1384,7 @@ test('queue dispatch, recovery and process lifecycle', {
       const submissions = f.output.filter(
         (event) => event.event === 'scheduler_enqueue_finished',
       );
-      assert.ok(submissions.length > 0);
+      assert.equal(submissions.length, GOOGLE_ATS.length);
       const submission = submissions[0];
       assert.equal(submission.source, 'google');
       assert.equal(submission.outcome, 'submitted');
@@ -1370,14 +1404,16 @@ test('queue dispatch, recovery and process lifecycle', {
       f.output.length = 0;
       await f.start(['google']);
       await f.idle();
-      assert.deepEqual(
-        f.output.map((event) => event.event),
-        ['delivery_started', 'delivery_finished'],
+      const finished = f.output.filter(
+        (event) => event.event === 'delivery_finished',
       );
-      assert.equal(f.output[1].outcome, 'discovery_complete');
-      assert.equal(f.output[1].added, 0);
-      assert.equal(f.output[1].pending, 0);
-      assert.equal(f.output[1].failure_count, 0);
+      assert.equal(finished.length, GOOGLE_ATS.length);
+      for (const event of finished) {
+        assert.equal(event.outcome, 'discovery_complete');
+        assert.equal(event.added, 0);
+        assert.equal(event.pending, 0);
+        assert.equal(event.failure_count, 0);
+      }
     },
   );
 
@@ -1390,12 +1426,12 @@ test('queue dispatch, recovery and process lifecycle', {
         release = resolve;
       });
       const enqueue = f.google.enqueue.bind(f.google);
-      t.mock.method(f.google, 'enqueue', async () => {
+      t.mock.method(f.google, 'enqueue', async (ats) => {
         await held;
-        return enqueue();
+        return enqueue(ats);
       });
       const scheduled = startDiscoveryScheduler({
-        google: [f.google],
+        google: f.google,
         googleCron: '* * * * * *',
       });
       try {
@@ -1408,12 +1444,13 @@ test('queue dispatch, recovery and process lifecycle', {
           f.output.filter(
             (event) => event.event === 'scheduler_enqueue_started',
           ).length,
-          1,
+          GOOGLE_ATS.length,
         );
         const skipped = f.output.find(
           (event) => event.event === 'scheduler_tick_skipped',
         );
         assert.equal(skipped.source, 'google');
+        assert.equal(skipped.worker, 'google');
         assert.equal(skipped.reason, 'enqueue_in_progress');
         process.emit('SIGTERM');
         await until(
@@ -1423,7 +1460,7 @@ test('queue dispatch, recovery and process lifecycle', {
         assert.equal(
           f.output.find((event) => event.event === 'scheduler_draining')
             .active_enqueues,
-          1,
+          GOOGLE_ATS.length,
         );
         assert.ok(
           !f.output.some((event) => event.event === 'scheduler_stopped'),
@@ -1435,7 +1472,7 @@ test('queue dispatch, recovery and process lifecycle', {
       }
       assert.equal(f.output.at(-2).outcome, 'submitted');
       assert.equal(f.output.at(-1).event, 'scheduler_stopped');
-      assert.equal(await f.google.queue.getWaitingCount(), 1);
+      assert.equal(await f.google.queue.getWaitingCount(), GOOGLE_ATS.length);
     },
   );
 
@@ -1445,7 +1482,7 @@ test('queue dispatch, recovery and process lifecycle', {
       const f = fixture(t);
       f.google.queue.jobsOpts.sizeLimit = 1;
       const scheduled = startDiscoveryScheduler({
-        google: [f.google],
+        google: f.google,
         googleCron: '* * * * * *',
       });
       try {
@@ -1455,7 +1492,8 @@ test('queue dispatch, recovery and process lifecycle', {
               (event) =>
                 event.event === 'scheduler_enqueue_finished' &&
                 event.outcome === 'failed',
-            ).length >= 2,
+            ).length >=
+            GOOGLE_ATS.length * 2,
           'next tick after enqueue failure',
         );
       } finally {

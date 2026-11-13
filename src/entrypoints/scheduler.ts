@@ -1,9 +1,10 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import type { DiscoveryQueue } from '../infra/bullmq.ts';
 import { deliveryEvent, diagnosticError } from '../infra/worker-diagnostics.ts';
+import { GOOGLE_ATS, type GoogleAts } from './compose.ts';
 
 export interface DiscoverySchedules {
-  google?: DiscoveryQueue[];
+  google?: DiscoveryQueue;
   freehire?: DiscoveryQueue;
   googleCron?: string;
   freehireCron?: string;
@@ -34,52 +35,63 @@ export async function startDiscoveryScheduler(
   process.once('SIGTERM', stop);
   try {
     for (const [queue, expression] of [
-      ...(options.google ?? []).map((queue) => [queue, googleCron] as const),
+      [options.google, googleCron],
       [options.freehire, freehireCron],
     ] as const) {
       if (!queue) continue;
+      const targets =
+        queue.source === 'google' ? GOOGLE_ATS : (['freehire'] as const);
       const task = cron.schedule(
         expression,
         (context) => {
-          const identity = {
-            source: queue.source,
-            worker: queue.name,
-            scheduled_at: context.date.toISOString(),
-          };
-          const started = performance.now();
-          deliveryEvent({ event: 'scheduler_enqueue_started', ...identity });
-          const work = queue.enqueue().then(
-            (task) => {
-              deliveryEvent({
-                event: 'scheduler_enqueue_finished',
-                ...identity,
-                elapsed_ms: Math.round(performance.now() - started),
-                outcome: 'submitted',
-                delivery_id: task.id,
-              });
-            },
-            async (error) => {
-              deliveryEvent({
-                event: 'scheduler_enqueue_finished',
-                ...identity,
-                elapsed_ms: Math.round(performance.now() - started),
-                outcome: 'failed',
-                recovery: 'next_scheduled_tick',
-                error: diagnosticError(error),
-              });
-              try {
-                await options.onEnqueueFailure?.(queue.source, queue.target);
-              } catch (reportError) {
-                console.error(
-                  '[notifications] Could not report scheduled search failure:',
-                  reportError,
-                );
-              }
-            },
-          );
-          active.add(work);
-          void work.finally(() => active.delete(work));
-          return work;
+          const scheduled_at = context.date.toISOString();
+          const works = targets.map((target) => {
+            const identity = {
+              source: queue.source,
+              worker: target,
+              ...(queue.source === 'google' ? { ats: target } : {}),
+              scheduled_at,
+            };
+            const started = performance.now();
+            deliveryEvent({ event: 'scheduler_enqueue_started', ...identity });
+            const enqueuePromise =
+              queue.source === 'google'
+                ? queue.enqueue(target as GoogleAts)
+                : queue.enqueue();
+            const work = enqueuePromise.then(
+              (task) => {
+                deliveryEvent({
+                  event: 'scheduler_enqueue_finished',
+                  ...identity,
+                  elapsed_ms: Math.round(performance.now() - started),
+                  outcome: 'submitted',
+                  delivery_id: task.id,
+                });
+              },
+              async (error) => {
+                deliveryEvent({
+                  event: 'scheduler_enqueue_finished',
+                  ...identity,
+                  elapsed_ms: Math.round(performance.now() - started),
+                  outcome: 'failed',
+                  recovery: 'next_scheduled_tick',
+                  error: diagnosticError(error),
+                });
+                try {
+                  await options.onEnqueueFailure?.(queue.source, target);
+                } catch (reportError) {
+                  console.error(
+                    '[notifications] Could not report scheduled search failure:',
+                    reportError,
+                  );
+                }
+              },
+            );
+            active.add(work);
+            void work.finally(() => active.delete(work));
+            return work;
+          });
+          return Promise.all(works);
         },
         { noOverlap: true, timezone: 'UTC' },
       );

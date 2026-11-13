@@ -14,7 +14,7 @@ import {
 import { STAGES } from '../core/stages.ts';
 import type {
   DiscoveryQueue,
-  DiscoveryTarget,
+  DiscoverySource,
   ReviewQueues,
 } from '../infra/bullmq.ts';
 import { loadCandidateDocuments } from '../infra/candidate-documents.ts';
@@ -31,7 +31,7 @@ import { addManualListing } from '../workflow/add-manual-listing.ts';
 import { backfillAssessments } from '../workflow/backfill-assessments.ts';
 import { type CrawlExtractors, extractListing } from '../workflow/crawl.ts';
 import { reviewJobs } from '../workflow/review-jobs.ts';
-import { cliDependencies, GOOGLE_ATS, type GoogleAts } from './compose.ts';
+import { cliDependencies, GOOGLE_ATS } from './compose.ts';
 import { startHeartbeat } from './heartbeat.ts';
 import { reportNotification } from './operational-report.ts';
 import type { DiscoverySchedules } from './scheduler.ts';
@@ -123,14 +123,13 @@ export interface CliDependencies {
   createCrawlExtractors(): CrawlExtractors;
   createStore(): Promise<SqliteStore>;
   createReviewQueues(): Promise<ReviewQueues>;
-  createDiscoveryQueue(target: DiscoveryTarget): Promise<DiscoveryQueue>;
+  createDiscoveryQueue(source: DiscoverySource): Promise<DiscoveryQueue>;
   startDiscoveryScheduler(options: DiscoverySchedules): Promise<void>;
   startGoogleWorker(
     store: SqliteStore,
     queues: ReviewQueues,
     queue: DiscoveryQueue,
     profile: Profile,
-    ats: GoogleAts,
   ): Promise<Worker>;
   startFreehireWorker(
     store: SqliteStore,
@@ -155,7 +154,7 @@ export async function main(
   const deps = { ...cliDependencies, ...dependencies };
   let store: SqliteStore | undefined;
   let queues: ReviewQueues | undefined;
-  const discoveryQueues: Partial<Record<DiscoveryTarget, DiscoveryQueue>> = {};
+  const discoveryQueues: Partial<Record<DiscoverySource, DiscoveryQueue>> = {};
   let exitCode = 0;
   const database = async () => {
     if (!store) {
@@ -170,7 +169,7 @@ export async function main(
     return queues;
   };
   const controller = new AbortController();
-  const discoveryQueue = async (source: DiscoveryTarget) => {
+  const discoveryQueue = async (source: DiscoverySource) => {
     const existing = discoveryQueues[source];
     if (existing) return existing;
     const queue = await deps.createDiscoveryQueue(source);
@@ -205,9 +204,10 @@ export async function main(
         if (!profile.google.enabled)
           throw new Error('google discovery is disabled in discovery.ts');
         const targets = args.ats ? [args.ats] : GOOGLE_ATS;
+        const queue = await discoveryQueue('google');
         const results = await Promise.allSettled(
           targets.map(async (ats) => {
-            const task = await (await discoveryQueue(ats)).enqueue();
+            const task = await queue.enqueue(ats);
             console.log(
               JSON.stringify({ source: 'google', ats, queued: task.id }),
             );
@@ -329,9 +329,9 @@ export async function main(
       },
       run: async () => {
         const profile = await deps.loadProfile();
-        const google: DiscoveryQueue[] = [];
-        if (profile.google.enabled)
-          for (const ats of GOOGLE_ATS) google.push(await discoveryQueue(ats));
+        const google = profile.google.enabled
+          ? await discoveryQueue('google')
+          : undefined;
         const freehire = profile.freehire.enabled
           ? await discoveryQueue('freehire')
           : undefined;
@@ -361,12 +361,13 @@ export async function main(
             startHeartbeat(
               'scheduler',
               schedulerDatabase,
-              [...google, ...(freehire ? [freehire] : [])].map(
-                (queue) => queue.queue.getBackend().client,
-              ),
+              [
+                ...(google ? [google] : []),
+                ...(freehire ? [freehire] : []),
+              ].map((queue) => queue.queue.getBackend().client),
               isReady,
             ),
-          google: profile.google.enabled ? google : undefined,
+          google,
           freehire,
         });
       },
@@ -411,16 +412,14 @@ export async function main(
         let stopHeartbeat: (() => Promise<void>) | undefined;
         try {
           if (profile.google.enabled)
-            for (const ats of GOOGLE_ATS)
-              workers.push(
-                await deps.startGoogleWorker(
-                  store,
-                  queues,
-                  await discoveryQueue(ats),
-                  profile,
-                  ats,
-                ),
-              );
+            workers.push(
+              await deps.startGoogleWorker(
+                store,
+                queues,
+                await discoveryQueue('google'),
+                profile,
+              ),
+            );
           if (profile.freehire.enabled)
             workers.push(
               await deps.startFreehireWorker(

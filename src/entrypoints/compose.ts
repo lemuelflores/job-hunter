@@ -44,17 +44,17 @@ export const cliDependencies: CliDependencies = {
     const { ReviewQueues } = await import('../infra/bullmq.ts');
     return new ReviewQueues();
   },
-  createDiscoveryQueue: async (target) => {
+  createDiscoveryQueue: async (source) => {
     const { DiscoveryQueue } = await import('../infra/bullmq.ts');
-    return new DiscoveryQueue(target);
+    return new DiscoveryQueue(source);
   },
   startDiscoveryScheduler: async (options) => {
     const { startDiscoveryScheduler } = await import('./scheduler.ts');
     return startDiscoveryScheduler(options);
   },
-  startGoogleWorker: async (store, queues, queue, profile, ats) => {
+  startGoogleWorker: async (store, queues, queue, profile) => {
     const { startGoogleWorker } = await import('./workers.ts');
-    return startGoogleWorker(store, queues, queue, profile, ats);
+    return startGoogleWorker(store, queues, queue, profile);
   },
   startFreehireWorker: async (store, queues, queue, config) => {
     const { startFreehireWorker } = await import('./workers.ts');

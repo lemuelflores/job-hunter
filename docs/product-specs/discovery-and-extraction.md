@@ -15,7 +15,7 @@ and automatically mark expired listings as `stale`.
 
 ### 1. Scheduled and CLI Discovery (`src/integrations/search/`, `src/workflow/discover.ts`)
 
-1. `scheduler` (using `GOOGLE_CRON` and `FREEHIRE_CRON` in UTC) or `pnpm job-hunter fetch <google|freehire>` enqueues discovery tasks per target (`freehire` or each registered ATS selector in `GOOGLE_ATS`).
+1. `scheduler` (using `GOOGLE_CRON` and `FREEHIRE_CRON` in UTC) or `pnpm job-hunter fetch <google|freehire>` enqueues discovery tasks per target (`freehire` on the `freehire` queue, or each registered ATS selector in `GOOGLE_ATS` as a deduplicated job on the shared `google` queue bounded at concurrency 5).
 2. Search adapters query Autom (`google.ts`) or Freehire (`freehire.ts`), normalize and validate URLs against `ATS_DEFINITIONS` (`src/entrypoints/compose.ts`), and reject non-HTTP(S) URLs or URLs containing credentials.
 3. `saveDiscoveries` persists new listings in `jobs` with `crawl` and `assessment` stages set to `'pending'` and enqueues `'crawl'`.
 4. Existing URLs are deduplicated: rediscovery updates `last_seen` and fills only blank identity fields without resetting saved text, completed stages, failed/terminal stages, or user review status.

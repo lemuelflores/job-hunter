@@ -201,7 +201,7 @@ test('non-web commands work without the UI asset', async (t) => {
   assert.match(result.stderr, /Unknown command: serve/);
 });
 
-test('queue module imports without loading SQLite or connecting to Redis', () => {
+test('queue module imports without loading SQLite, config, or entrypoints', () => {
   const result = spawnSync(
     process.execPath,
     [
@@ -210,8 +210,13 @@ test('queue module imports without loading SQLite or connecting to Redis', () =>
       `
     import { registerHooks } from 'node:module';
     registerHooks({ resolve(specifier, context, nextResolve) {
-      if (specifier === 'node:sqlite' || specifier.endsWith('/sqlite.ts'))
-        throw new Error('SQLite loading denied');
+      if (
+        specifier === 'node:sqlite' ||
+        specifier.endsWith('/sqlite.ts') ||
+        specifier.endsWith('/config.ts') ||
+        specifier.includes('/entrypoints/')
+      )
+        throw new Error('Forbidden queue import: ' + specifier);
       return nextResolve(specifier, context);
     }});
     await import(${JSON.stringify(new URL('../src/infra/bullmq.ts', import.meta.url).href)});

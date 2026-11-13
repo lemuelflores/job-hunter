@@ -41,6 +41,37 @@ RedisConnection.clientFactory = (options) => {
 
 export type DiscoverySource = 'google' | 'freehire';
 export type DiscoveryTarget = GoogleAts | 'freehire';
+export const GOOGLE_DISCOVERY_CONCURRENCY = 5;
+
+function isGoogleAts(value: unknown): value is GoogleAts {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function discoveryAts(
+  source: DiscoverySource,
+  payload: unknown,
+): GoogleAts | undefined {
+  if (source !== 'google') return undefined;
+  const candidate =
+    typeof payload === 'object' && payload !== null && 'ats' in payload
+      ? payload.ats
+      : undefined;
+  return isGoogleAts(candidate) ? candidate : undefined;
+}
+
+function discoveryFailureEvent(
+  error: unknown,
+  attempt: number,
+  attemptLimit: number,
+) {
+  const partial = error instanceof DiscoveryPartialFailure;
+  return {
+    outcome: partial ? 'discovery_partial_failure' : 'discovery_failed',
+    delivery_outcome: attempt < attemptLimit ? 'retrying' : 'exhausted',
+    ...(partial ? error.result : {}),
+    error: diagnosticError(error),
+  };
+}
 
 function stageState(store: SqliteStore, id: number, stage: Stage) {
   if (!Number.isSafeInteger(id) || id < 1) return 'missing';
@@ -67,21 +98,19 @@ function listingIdentity(store: SqliteStore, id: number) {
 export class DiscoveryQueue {
   readonly queue: Queue;
   readonly source: DiscoverySource;
-  readonly name: string;
-  readonly target: DiscoveryTarget;
+  readonly name: DiscoverySource;
   readonly url: string;
   readonly prefix: string;
 
   constructor(
-    target: DiscoveryTarget,
+    source: DiscoverySource,
     url = process.env.REDIS_URL || 'redis://127.0.0.1:6379',
     prefix = 'job-hunter-v2',
   ) {
-    this.target = target;
+    this.source = source;
+    this.name = source;
     this.url = url;
     this.prefix = prefix;
-    this.source = target === 'freehire' ? 'freehire' : 'google';
-    this.name = target;
     this.queue = new Queue(this.name, {
       prefix,
       connection: { url, enableOfflineQueue: false },
@@ -96,21 +125,33 @@ export class DiscoveryQueue {
     );
   }
 
-  async enqueue() {
+  async enqueue(ats?: GoogleAts) {
+    if (this.source === 'google') {
+      if (!isGoogleAts(ats))
+        throw new Error(`Invalid Google ATS target: ${String(ats)}`);
+      return this.queue.add(ats, { ats }, { deduplication: { id: ats } });
+    }
     return this.queue.add(this.name, {}, { deduplication: { id: this.name } });
   }
 
   async startWorker(
-    discover: (() => Promise<void>) | (() => Promise<DiscoveryDeliveryResult>),
+    discover:
+      | ((ats: GoogleAts) => Promise<void>)
+      | ((ats: GoogleAts) => Promise<DiscoveryDeliveryResult>)
+      | (() => Promise<void>)
+      | (() => Promise<DiscoveryDeliveryResult>),
   ) {
-    await this.queue.setGlobalConcurrency(1);
+    const concurrency =
+      this.source === 'google' ? GOOGLE_DISCOVERY_CONCURRENCY : 1;
+    await this.queue.setGlobalConcurrency(concurrency);
     const worker = new Worker(
       this.name,
       async (task) => {
+        const ats = discoveryAts(this.source, task.data);
         const identity = {
           source: this.source,
-          worker: this.name,
-          ...(this.source === 'google' ? { ats: this.target } : {}),
+          worker: ats ?? this.name,
+          ...(ats ? { ats } : {}),
           delivery_id: task.id,
           attempt: task.attemptsMade + 1,
           attempt_limit: task.opts.attempts ?? 1,
@@ -118,7 +159,12 @@ export class DiscoveryQueue {
         const started = performance.now();
         deliveryEvent({ event: 'delivery_started', ...identity });
         try {
-          const result = await discover();
+          if (this.source === 'google' && !ats) {
+            throw new Error(
+              `Invalid Google ATS target: ${String(task.data?.ats)}`,
+            );
+          }
+          const result = await discover(ats as GoogleAts);
           deliveryEvent({
             event: 'delivery_finished',
             ...identity,
@@ -131,16 +177,11 @@ export class DiscoveryQueue {
             event: 'delivery_finished',
             ...identity,
             elapsed_ms: Math.round(performance.now() - started),
-            outcome:
-              error instanceof DiscoveryPartialFailure
-                ? 'discovery_partial_failure'
-                : 'discovery_failed',
-            delivery_outcome:
-              identity.attempt < identity.attempt_limit
-                ? 'retrying'
-                : 'exhausted',
-            ...(error instanceof DiscoveryPartialFailure ? error.result : {}),
-            error: diagnosticError(error),
+            ...discoveryFailureEvent(
+              error,
+              identity.attempt,
+              identity.attempt_limit,
+            ),
           });
           throw error;
         }
@@ -148,7 +189,7 @@ export class DiscoveryQueue {
       {
         prefix: this.prefix,
         connection: { url: this.url },
-        concurrency: 1,
+        concurrency,
         name: this.name,
       },
     );

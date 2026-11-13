@@ -6,6 +6,7 @@ help later agent runs understand why the code looks the way it does.
 
 ## Completed Execution Plans
 
+- [`2026-11-13-google-discovery-queue-concurrency.md`](2026-11-13-google-discovery-queue-concurrency.md) (2026-11-13): Consolidated the 13 per-ATS Google discovery queues into a single shared `google` BullMQ queue (`concurrency: 5`, `setGlobalConcurrency(5)`) with per-ATS job payloads (`{ ats }`) and deduplication (`{ id: ats }`) so scheduled fan-out respects Autom.dev's 5 req/sec rate limit while keeping queued ATS jobs in `waiting` state.
 - [`2026-11-13-inbox-report-and-triage-ux.md`](2026-11-13-inbox-report-and-triage-ux.md) (2026-11-13): Two-zone asymmetric evaluation report brief (`.report__brief-grid` and `.report__vitals`, omitting empty alert/point sections), consolidated header summary pill below the role title, persistent right-pane selection across review-status transitions with one-click status switching, `explicit_gap` danger badge mapping, and distinct empty-bucket vs. zero-match filter copy.
 - [`../web-redis-health.md`](../web-redis-health.md) (2026-11-13): Independent bounded Redis connectivity probe in the web process so Redis outages surface even when workers/scheduler are stopped.
 - [`../realtime-inbox.md`](../realtime-inbox.md) (2026-11-12): Atomic SQLite revision tracking (`inbox_revision_state`, `job_revisions`), shared per-process SSE stream hub (`src/app/inbox-stream.ts`), and per-listing client reconciliation replacing 5-second HTTP polling.

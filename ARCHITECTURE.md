@@ -101,7 +101,7 @@ Use a fixed directional layer model so modules do not accumulate ad hoc cross-im
 
 - **Add an ATS:** implement its definition in `src/integrations/ats/` and register
   it in `ATS_DEFINITIONS` in `src/entrypoints/compose.ts`. CLI choices, Google
-  scopes, discovery queues, and scheduler/worker fan-out derive from that registry;
+  scopes, and scheduler/worker fan-out derive from that registry;
   do not add per-provider branches to entrypoints or workflows.
 - **Change discovery:** use `src/integrations/search/` for upstream requests and
   URL acceptance, and `src/workflow/discover.ts` for persistence and handoff.
@@ -167,8 +167,9 @@ Use a fixed directional layer model so modules do not accumulate ad hoc cross-im
   over SSE without relying on Redis Pub/Sub; clients reconcile updates by
   per-listing revision, apply active filters locally, and catch up from SQLite on
   reconnect.
-- **Concurrency is per queue:** the crawl queue admits two active tasks; other
-  queues admit one each. Firecrawl requests share a configurable limit within a
+- **Concurrency is per queue:** the Google discovery queue admits five active
+  ATS searches, the crawl queue admits two active tasks, and other queues admit
+  one each. Firecrawl requests share a configurable limit within a
   process, including stale checks, but not across processes. Consumers share
   process resources and drain active work before shutdown. OAuth refresh
   coordination is process-local; additional worker processes require

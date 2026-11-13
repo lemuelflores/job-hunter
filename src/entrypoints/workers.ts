@@ -24,10 +24,10 @@ import { reportDiscovery } from './operational-report.ts';
 
 function startDiscoveryWorker(
   queue: DiscoveryQueue,
-  discover: () => Promise<DiscoveryResult>,
+  discover: (ats: GoogleAts) => Promise<DiscoveryResult>,
 ) {
-  return queue.startWorker(async () => {
-    const outcome = await discover();
+  return queue.startWorker(async (ats) => {
+    const outcome = await discover(ats);
     return {
       added: outcome.added,
       pending: outcome.pending,
@@ -41,9 +41,8 @@ export function startGoogleWorker(
   queues: ReviewQueues,
   queue: DiscoveryQueue,
   profile: Profile,
-  ats: GoogleAts,
 ) {
-  return startDiscoveryWorker(queue, () =>
+  return startDiscoveryWorker(queue, (ats) =>
     reportDiscovery(
       store,
       'google',
