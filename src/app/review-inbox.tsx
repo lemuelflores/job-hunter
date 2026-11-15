@@ -1,7 +1,14 @@
 'use client';
 
 import * as Popover from '@radix-ui/react-popover';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { Assessment } from '../core/assessment.ts';
 import type { ReviewStatus } from '../core/listing.ts';
 import {
@@ -660,6 +667,70 @@ function emptyInboxMessage(
     : 'No listings in this view.';
 }
 
+const ListingCard = memo(function ListingCard({
+  item,
+  search,
+  selected,
+  now,
+  onSelect,
+}: {
+  item: ReviewListing;
+  search: string;
+  selected: boolean;
+  now: number;
+  onSelect: (id: number) => void;
+}) {
+  return (
+    <li className="inbox__item">
+      <a
+        className="report-row"
+        href={`/${item.id}${search}`}
+        aria-current={selected ? 'page' : undefined}
+        aria-controls="report-details"
+        onClick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          event.preventDefault();
+          onSelect(item.id);
+        }}
+      >
+        <span className="report-row__company">
+          {identity(item.company, 'Company', item.processing)} ·{' '}
+          {item.location?.trim() || 'Location unknown'}
+        </span>
+        <span className="report-row__role">
+          {identity(item.title, 'Title', item.processing)}
+        </span>
+        <span className="report-row__dates">
+          Posted: {relativeDate(item.postedAt, now)} · Found:{' '}
+          {relativeDate(item.foundAt, now)}
+        </span>
+        <span className="report-row__badges">
+          <span className={`badge badge--${processingColors[item.processing]}`}>
+            {processingLabels[item.processing]}
+          </span>
+          {item.assessment && (
+            <>
+              <span
+                className={`badge badge--${item.assessment.verdict.toLowerCase()}`}
+              >
+                Recommendation: {item.assessment.verdict}
+              </span>
+              <span className="badge">Score: {item.assessment.score}</span>
+            </>
+          )}
+        </span>
+      </a>
+    </li>
+  );
+});
+
 export function ReviewInbox({
   listings,
   total,
@@ -700,6 +771,14 @@ export function ReviewInbox({
     if (onSelect) onSelect(id, mode);
     else setLocalSelected(id);
   }
+  const selectCard = useCallback(
+    (id: number) => {
+      setRetainedId(null);
+      if (onSelect) onSelect(id, 'push');
+      else setLocalSelected(id);
+    },
+    [onSelect],
+  );
   useEffect(() => {
     function resetSearch() {
       setSearchResetKey((key) => key + 1);
@@ -901,58 +980,14 @@ export function ReviewInbox({
           <ul className="inbox__list" aria-label="Job evaluations">
             {filtered.length ? (
               filtered.map((item) => (
-                <li className="inbox__item" key={item.id}>
-                  <a
-                    className="report-row"
-                    href={`/${item.id}${search}`}
-                    aria-current={item.id === current?.id ? 'page' : undefined}
-                    aria-controls="report-details"
-                    onClick={(event) => {
-                      if (
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      )
-                        return;
-                      event.preventDefault();
-                      setRetainedId(null);
-                      select(item.id);
-                    }}
-                  >
-                    <span className="report-row__company">
-                      {identity(item.company, 'Company', item.processing)} ·{' '}
-                      {item.location?.trim() || 'Location unknown'}
-                    </span>
-                    <span className="report-row__role">
-                      {identity(item.title, 'Title', item.processing)}
-                    </span>
-                    <span className="report-row__dates">
-                      Posted: {relativeDate(item.postedAt, currentTime)} ·
-                      Found: {relativeDate(item.foundAt, currentTime)}
-                    </span>
-                    <span className="report-row__badges">
-                      <span
-                        className={`badge badge--${processingColors[item.processing]}`}
-                      >
-                        {processingLabels[item.processing]}
-                      </span>
-                      {item.assessment && (
-                        <>
-                          <span
-                            className={`badge badge--${item.assessment.verdict.toLowerCase()}`}
-                          >
-                            Recommendation: {item.assessment.verdict}
-                          </span>
-                          <span className="badge">
-                            Score: {item.assessment.score}
-                          </span>
-                        </>
-                      )}
-                    </span>
-                  </a>
-                </li>
+                <ListingCard
+                  key={item.id}
+                  item={item}
+                  search={search}
+                  selected={item.id === current?.id}
+                  now={currentTime}
+                  onSelect={selectCard}
+                />
               ))
             ) : (
               <li className="empty">{emptyCopy}</li>

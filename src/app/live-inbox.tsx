@@ -718,6 +718,25 @@ export function LiveInbox({
     }
   }
 
+  const selectListing = useCallback(
+    (
+      id: number | null,
+      mode: 'push' | 'replace' = 'push',
+      search = window.location.search,
+    ) => {
+      const path = id === null ? '/' : `/${id}`;
+      if (
+        window.location.pathname === path &&
+        window.location.search === search
+      )
+        return;
+      const url = `${path}${search}${window.location.hash}`;
+      if (mode === 'replace') window.history.replaceState(null, '', url);
+      else window.history.pushState(null, '', url);
+    },
+    [],
+  );
+
   return (
     <>
       {toasts.length > 0 && (
@@ -784,17 +803,7 @@ export function LiveInbox({
           const url = `${window.location.pathname}${next}${window.location.hash}`;
           window.history.replaceState(null, '', url);
         }}
-        onSelect={(id, mode = 'push', search = window.location.search) => {
-          const path = id === null ? '/' : `/${id}`;
-          if (
-            window.location.pathname === path &&
-            window.location.search === search
-          )
-            return;
-          const url = `${path}${search}${window.location.hash}`;
-          if (mode === 'replace') window.history.replaceState(null, '', url);
-          else window.history.pushState(null, '', url);
-        }}
+        onSelect={selectListing}
         onReload={() => void loadSnapshot()}
         onStatusChange={(id: number, status: ReviewStatus) =>
           mutateListing('/api/inbox/status', { id, status }, () => {

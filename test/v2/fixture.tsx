@@ -191,7 +191,7 @@ function Fixture() {
         url: `https://example.test/${index + 5}`,
         source: 'google',
         postedAt: null,
-        foundAt: null,
+        foundAt: '2026-01-01',
         reviewStatus: 'active' as const,
         processing: 'complete' as const,
         assessment: {
@@ -205,6 +205,11 @@ function Fixture() {
   const mode = new URLSearchParams(window.location.search).get('state');
   return (
     <ReviewScreen
+      now={
+        new URLSearchParams(window.location.search).get('volume') === '1000'
+          ? Date.parse('2026-11-15T00:00:00Z')
+          : undefined
+      }
       search={search}
       onSearchChange={(next) => {
         const url = `${window.location.pathname}${next}${window.location.hash}`;

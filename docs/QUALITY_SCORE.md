@@ -41,6 +41,7 @@ time across product domains and architectural layers.
 | 2026-11-13 | Independent web Redis health check (`docs/exec-plans/web-redis-health.md`) | 100% | 0 | 0 | Typecheck, Biome check, 499 Node tests, and production browser suite passed. |
 | 2026-11-13 | Two-zone report brief & persistent selection across status changes (`docs/exec-plans/completed/2026-11-13-inbox-report-and-triage-ux.md`) | 100% | 0 | 0 | Typecheck, Biome check, `impeccable detect` (0 findings), 511 Node tests, 40 Playwright UI tests, and 21 production Next.js browser tests passed. |
 | 2026-11-13 | Shared `google` discovery queue at concurrency 5 (`docs/exec-plans/completed/2026-11-13-google-discovery-queue-concurrency.md`) | 100% | 0 | 0 | Typecheck, Biome check, 511 Node tests, and 35 isolated Redis queue tests (`pnpm test:queue`) passed. |
+| 2026-11-15 | Inbox card selection render isolation | 100% | 0 | 0 | Typecheck, Biome, 516 Node tests and browser suite passed; a large-inbox regression guards against reformatting unchanged cards. Local development selection commits measured 29–47ms after, versus 260–620ms before (1,208 cards; headless Chromium). |
 
 ## Simplification Log
 

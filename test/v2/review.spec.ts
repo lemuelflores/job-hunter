@@ -1,5 +1,31 @@
 import { expect, test } from '@playwright/test';
 
+test('selecting a listing does not reformat every card in a large inbox', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date('2026-11-15T00:00:00Z') });
+  await page.goto('/?volume=1000');
+  const beta = page.getByRole('link', { name: /Beta/ });
+  await expect(beta).toBeVisible();
+  await page.evaluate(() => {
+    const original = Date.parse;
+    let count = 0;
+    Date.parse = (value) => {
+      count += 1;
+      return original(value);
+    };
+    Object.defineProperty(window, '__dateParseCount', {
+      get: () => count,
+    });
+  });
+  await beta.click();
+  await expect(beta).toHaveAttribute('aria-current', 'page');
+  const count = await page.evaluate(() =>
+    Reflect.get(window, '__dateParseCount'),
+  );
+  expect(count).toBeLessThan(30);
+});
+
 for (const width of [375, 1280]) {
   test(`search focus outline remains visible at ${width}px`, async ({
     page,
