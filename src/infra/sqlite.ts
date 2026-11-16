@@ -9,6 +9,12 @@ import {
   parseAssessment,
 } from '../core/assessment.ts';
 import {
+  type AssessmentGateEvent,
+  type AssessmentGatePolicy,
+  type AssessmentProvider,
+  transitionAssessmentGate,
+} from '../core/assessment-gate.ts';
+import {
   type DiscoveredListing,
   type Listing,
   REVIEW_STATUSES,
@@ -20,6 +26,25 @@ import {
   rateLimitDelay,
   type StaleCheckClaim,
 } from '../core/stale-check.ts';
+
+const AssessmentGateRowSchema = v.object({
+  provider: v.picklist(['chatgpt', 'gemini', 'groq']),
+  state: v.picklist(['running', 'cooling_down', 'paused']),
+  failures: v.number(),
+  enteredAt: v.number(),
+  cooldownUntil: v.number(),
+  resetAt: v.nullable(v.number()),
+  resumeRequested: v.picklist([0, 1]),
+  probeToken: v.nullable(v.string()),
+  probeLeaseUntil: v.number(),
+  lastError: v.string(),
+  lastClassification: v.nullable(
+    v.picklist(['TRANSIENT', 'HARD_LIMIT', 'UNKNOWN']),
+  ),
+});
+export type StoredAssessmentGate = v.InferOutput<
+  typeof AssessmentGateRowSchema
+>;
 
 const NotificationInputSchema = v.object({
   kind: v.picklist(['search_failed', 'scheduler_enqueue_failed']),
@@ -250,6 +275,20 @@ export class SqliteStore {
       )`);
       this.migrateHeartbeatReadiness();
       this.db.exec(`
+        CREATE TABLE IF NOT EXISTS assessment_gate (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          provider TEXT NOT NULL CHECK(provider IN ('chatgpt','gemini','groq')),
+          state TEXT NOT NULL CHECK(state IN ('running','cooling_down','paused')),
+          failures INTEGER NOT NULL DEFAULT 0,
+          entered_at INTEGER NOT NULL,
+          cooldown_until INTEGER NOT NULL DEFAULT 0,
+          reset_at INTEGER,
+          resume_requested INTEGER NOT NULL DEFAULT 0 CHECK(resume_requested IN (0,1)),
+          probe_token TEXT,
+          probe_lease_until INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT NOT NULL DEFAULT '',
+          last_classification TEXT
+        );
         CREATE TABLE IF NOT EXISTS stale_sweep (
           singleton INTEGER PRIMARY KEY CHECK(singleton=1),
           started_at INTEGER NOT NULL
@@ -414,6 +453,162 @@ export class SqliteStore {
         'UPDATE inbox_revision_state SET heartbeats_revision=heartbeats_revision+1 WHERE singleton=1',
       )
       .run();
+  }
+
+  findAssessmentGate(): StoredAssessmentGate | null {
+    const row = this.db
+      .prepare(`SELECT provider,state,failures,entered_at AS enteredAt,
+      cooldown_until AS cooldownUntil,reset_at AS resetAt,resume_requested AS resumeRequested,
+      probe_token AS probeToken,probe_lease_until AS probeLeaseUntil,last_error AS lastError,
+      last_classification AS lastClassification FROM assessment_gate WHERE singleton=1`)
+      .get();
+    return row ? v.parse(AssessmentGateRowSchema, row) : null;
+  }
+
+  assessmentGate(): StoredAssessmentGate {
+    const gate = this.findAssessmentGate();
+    if (!gate) throw new Error('Assessment gate is not initialized');
+    return gate;
+  }
+
+  initializeAssessmentGate(provider: AssessmentProvider, now: number): void {
+    this.inTransaction(() => {
+      const current = this.db
+        .prepare('SELECT provider FROM assessment_gate WHERE singleton=1')
+        .get();
+      if (current?.provider === provider) return;
+      this.db
+        .prepare(`INSERT INTO assessment_gate(singleton,provider,state,entered_at) VALUES(1,?,'running',?)
+        ON CONFLICT(singleton) DO UPDATE SET provider=excluded.provider,state='running',
+        failures=0,entered_at=excluded.entered_at,cooldown_until=0,reset_at=NULL,
+        resume_requested=0,probe_token=NULL,probe_lease_until=0,last_error='',last_classification=NULL`)
+        .run(provider, now);
+      this.touchHeartbeatsRevision();
+    });
+  }
+
+  transitionAssessmentGate(
+    event: AssessmentGateEvent,
+    policy: AssessmentGatePolicy,
+  ): void {
+    this.inTransaction(() => {
+      const next = transitionAssessmentGate(
+        this.assessmentGate(),
+        event,
+        policy,
+      );
+      this.db
+        .prepare(`UPDATE assessment_gate SET state=?,failures=?,entered_at=?,cooldown_until=?,
+        reset_at=?,resume_requested=0,probe_token=NULL,probe_lease_until=0,last_error=?,last_classification=?
+        WHERE singleton=1`)
+        .run(
+          next.state,
+          next.failures,
+          next.enteredAt,
+          next.cooldownUntil,
+          next.resetAt,
+          next.lastError,
+          next.lastClassification,
+        );
+      this.touchHeartbeatsRevision();
+    });
+  }
+
+  requestAssessmentResume(): void {
+    this.inTransaction(() => {
+      const gate = this.assessmentGate();
+      if (gate.state === 'cooling_down')
+        throw new Error(
+          'Assessment cooldown is active; automatic probe scheduled',
+        );
+      if (gate.state !== 'paused' || gate.resumeRequested || gate.probeToken)
+        return;
+      this.db
+        .prepare(
+          'UPDATE assessment_gate SET resume_requested=1 WHERE singleton=1',
+        )
+        .run();
+      this.touchHeartbeatsRevision();
+    });
+  }
+
+  cancelAssessmentResume(): void {
+    this.inTransaction(() => {
+      const result = this.db
+        .prepare(
+          'UPDATE assessment_gate SET resume_requested=0 WHERE singleton=1 AND probe_token IS NULL AND resume_requested=1',
+        )
+        .run();
+      if (result.changes) this.touchHeartbeatsRevision();
+    });
+  }
+
+  acquireAssessmentSlot(
+    provider: AssessmentProvider,
+    now: number,
+    token: string,
+  ):
+    | { action: 'run_normal' }
+    | { action: 'run_probe'; token: string }
+    | { action: 'defer_cooldown'; waitMs: number }
+    | { action: 'defer_paused' } {
+    return this.inTransaction(() => {
+      const gate = this.assessmentGate();
+      if (gate.provider !== provider) return { action: 'defer_paused' };
+      if (gate.state === 'running') return { action: 'run_normal' };
+      if (gate.probeToken && gate.probeLeaseUntil > now)
+        return { action: 'defer_paused' };
+      if (gate.state === 'cooling_down' && now < gate.cooldownUntil)
+        return { action: 'defer_cooldown', waitMs: gate.cooldownUntil - now };
+      if (gate.state === 'paused' && !gate.resumeRequested)
+        return { action: 'defer_paused' };
+      this.db
+        .prepare(
+          'UPDATE assessment_gate SET probe_token=?,probe_lease_until=?,resume_requested=0 WHERE singleton=1',
+        )
+        .run(token, now + 180_000);
+      this.touchHeartbeatsRevision();
+      return { action: 'run_probe', token };
+    });
+  }
+
+  finishAssessmentProbe(
+    token: string,
+    now: number,
+    event: AssessmentGateEvent,
+    policy: AssessmentGatePolicy,
+  ): boolean {
+    return this.inTransaction(() => {
+      const gate = this.assessmentGate();
+      if (gate.probeToken !== token || gate.probeLeaseUntil <= now)
+        return false;
+      this.transitionAssessmentGate(event, policy);
+      return true;
+    });
+  }
+
+  renewAssessmentProbe(token: string, now: number): boolean {
+    return Boolean(
+      this.db
+        .prepare(`UPDATE assessment_gate SET probe_lease_until=?
+      WHERE singleton=1 AND probe_token=? AND probe_lease_until>?`)
+        .run(now + 180_000, token, now).changes,
+    );
+  }
+
+  expireAssessmentProbe(now: number, policy: AssessmentGatePolicy): boolean {
+    return this.inTransaction(() => {
+      const gate = this.assessmentGate();
+      if (!gate.probeToken || gate.probeLeaseUntil > now) return false;
+      const error = 'Recovery test timed out; click Resume to try again';
+      this.transitionAssessmentGate(
+        gate.state === 'paused'
+          ? { type: 'pause', now, error, resetAt: gate.resetAt }
+          : { type: 'probe_error', now, error },
+        policy,
+      );
+      return true;
+    });
   }
 
   inboxState(): {
@@ -837,22 +1032,21 @@ export class SqliteStore {
     id: number,
     stage: StoredStage,
     save: () => void,
-  ): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    expectedGeneration: number | null = null,
+  ): boolean {
+    return this.inTransaction(() => {
       const changed = this.db
         .prepare(
-          `UPDATE job_stages SET state='complete',error='' WHERE job_id=? AND stage=? AND state='pending'`,
+          `UPDATE job_stages SET state='complete',error='' WHERE job_id=? AND stage=? AND state='pending'
+          AND (? IS NULL OR generation=?)`,
         )
-        .run(id, stage).changes;
+        .run(id, stage, expectedGeneration, expectedGeneration).changes;
+      if (!changed && expectedGeneration !== null) return false;
       if (!changed) throw new Error('Stage is not pending');
       save();
       this.touchJobRevision(id);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+      return true;
+    });
   }
 
   activateAssessment(id: number): boolean {
@@ -956,23 +1150,40 @@ export class SqliteStore {
     });
   }
 
-  saveAssessment(id: number, assessment: Assessment): void {
+  saveAssessment(
+    id: number,
+    assessment: Assessment,
+    expectedGeneration: number | null = null,
+    probe?: { token: string; now: number; policy: AssessmentGatePolicy },
+  ): boolean {
     const validated = v.safeParse(AssessmentSchema, assessment);
     if (!Number.isSafeInteger(id) || id < 1 || !validated.success)
       throw new Error('Invalid assessment');
-    this.completeStage(id, 'assessment', () => {
-      this.db
-        .prepare(
-          'INSERT INTO job_assessments(job_id,version,report) VALUES (?,?,?) ON CONFLICT(job_id) DO UPDATE SET version=excluded.version,report=excluded.report',
-        )
-        .run(id, ASSESSMENT_VERSION, JSON.stringify(validated.output));
-      this.fillIdentity(id, validated.output.company, validated.output.role);
-      const location = validated.output.location?.trim();
-      if (location)
+    return this.completeStage(
+      id,
+      'assessment',
+      () => {
         this.db
-          .prepare('UPDATE jobs SET location=? WHERE id=?')
-          .run(location, id);
-    });
+          .prepare(
+            'INSERT INTO job_assessments(job_id,version,report) VALUES (?,?,?) ON CONFLICT(job_id) DO UPDATE SET version=excluded.version,report=excluded.report',
+          )
+          .run(id, ASSESSMENT_VERSION, JSON.stringify(validated.output));
+        this.fillIdentity(id, validated.output.company, validated.output.role);
+        const location = validated.output.location?.trim();
+        if (location)
+          this.db
+            .prepare('UPDATE jobs SET location=? WHERE id=?')
+            .run(location, id);
+        if (probe)
+          this.finishAssessmentProbe(
+            probe.token,
+            probe.now,
+            { type: 'success', now: probe.now },
+            probe.policy,
+          );
+      },
+      expectedGeneration,
+    );
   }
 
   getAssessment(

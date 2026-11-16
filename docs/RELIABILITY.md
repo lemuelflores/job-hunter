@@ -35,6 +35,7 @@ restartable.
   ```sh
   pnpm job-hunter jobs
   pnpm job-hunter repair
+  pnpm job-hunter resume
   pnpm job-hunter check-url "<listing-url>"
   docker compose ps
   docker compose logs -f web workers scheduler
@@ -58,6 +59,8 @@ restartable.
   - Clients reconnect with 500ms–5s exponential backoff and display a persistent warning banner whenever live freshness cannot be established.
 - **Structured worker diagnostics (`src/infra/worker-diagnostics.ts`):**
   - Logs structured JSON failure and stall diagnostics for discovery, crawl, assessment, and stale-check jobs without leaking secrets or candidate documents.
+  - Assessment gate transitions include the provider, state, trigger, and
+    classification. A paused gate is visible in the inbox health banner.
 
 ## Golden Journeys
 
@@ -84,6 +87,11 @@ restartable.
 - **OAuth refresh:** Refreshes are serialized within a process, not between
   processes. Avoid running sign-in concurrently with assessment workers. In the
   unlikely event simultaneous refreshes invalidate a session, sign in again.
+- **Assessment recovery:** Fix the provider limit, credentials, or candidate
+  documents, then use the inbox **Resume** button or `pnpm job-hunter resume`.
+  Recovery tests one eligible listing; choosing Resume before a displayed
+  provider reset time intentionally tests early. Existing failed stages still
+  require explicit retry.
 - **No feature is complete if the system cannot restart cleanly afterward:** Workers and scheduler must drain active jobs on `SIGINT`/`SIGTERM` and stop heartbeats cleanly.
 - **Checkpoints must be idempotent across crashes and redeliveries:** Saving extracted text or an assessment and marking its stage `complete` must happen in one SQLite transaction. If a worker crashes after committing to SQLite but before enqueueing the next stage, `pnpm job-hunter repair` restores missing queue tasks without resetting exhausted stages.
 - **Reporting must never break business work:** Heartbeat or notification persistence errors must be caught and logged without turning a successful discovery or scheduled tick into a failure.

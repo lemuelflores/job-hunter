@@ -8,7 +8,7 @@ items are not commitments to implement them without evidence or user approval.
 | ID | Date | Area | Debt | Severity / Likelihood | Trigger to Revisit |
 | --- | --- | --- | --- | --- | --- |
 | `TD-001` | 2026-11-13 | `workflow/` & `infra/bullmq.ts` | Missing SQLite-to-BullMQ queue handoffs on post-commit crash or Redis outage | Medium-High / Low-Medium | Observed listings stuck in `pending` with no active/waiting BullMQ job, or repeated manual `repair` usage |
-| `TD-002` | 2026-11-13 | `integrations/llm/` & `infra/bullmq.ts` | Sustained LLM HTTP 429 or 401/403 windows can exhaust retries across the waiting `assessment` queue | High / Medium-High | Assessment backlog transitions en masse to `failed` during an LLM quota window or expired OAuth session |
+| `TD-002` | 2026-11-13 | `integrations/llm/` & `infra/bullmq.ts` | Resolved: provider-wide assessment gate prevents backlog retry exhaustion | High / Medium-High | Revisit on observed backlog failures or interrupted-deferral failures |
 | `TD-003` | 2026-11-13 | `integrations/firecrawl.ts` & `workflow/crawl.ts` | Anti-bot HTTP 403/401 Firecrawl responses mark crawl `terminal` (`unavailable`) with no UI/CLI retry path | Medium / Medium | Live non-ATS listings marked `terminal` by Cloudflare/anti-bot 403/401, or need to retry a `terminal` crawl |
 | `TD-004` | 2026-11-13 | `integrations/firecrawl.ts` & `workflow/stale-check.ts` | In-process `FIRECRAWL_CONCURRENCY` FIFO queue does not prioritize active crawls ahead of background stale checks | Low-Medium / Medium | Noticeable crawl latency for newly discovered non-ATS listings during a daily stale-check sweep |
 | `TD-005` | 2026-11-13 | `integrations/search/google.ts` | Autom Google search pagination only retries HTTP 500 and rate-limit 401, not 429/502/503/504 | Low / Medium | `search_failed` notifications from Autom caused by transient HTTP 429, 502, 503, or 504 responses |
@@ -54,36 +54,23 @@ items are not commitments to implement them without evidence or user approval.
 
 ## TD-002 — Prevent sustained LLM rate limits or auth failures from exhausting the assessment queue
 
-- **Status:** deferred; identified during pipeline failure analysis.
+- **Status:** resolved 2026-11-16; see the completed assessment-gate plan.
 - **Recorded:** 2026-11-13.
 - **Severity / Likelihood:** High / Medium-High.
 - **Trigger to revisit:** assessment backlog transitions en masse to `'failed'`
   during an LLM quota window (HTTP 429) or after OAuth credentials expire (HTTP
   401/403).
-- **Scenario:** LLM providers (`src/integrations/llm/{chatgpt,gemini,groq}/request.ts`)
-  throw `RateLimitError` on HTTP 429. Authentication and policy errors vary by
-  provider; ChatGPT also reports documented plan-usage limit errors in streams.
-  Unlike `stale-check` (which persists provider cooldowns in
-  `stale_provider_backoff`), the `assessment` worker has no provider-level
-  cooldown, `Retry-After` parsing, or pause-on-auth-error, and retries
-  `AuthenticationError` 3 times per listing. If a rate-limit window or auth outage
-  lasts longer than the ~3-minute BullMQ retry window (3 attempts, 60s exponential
-  backoff), the worker continues pulling waiting jobs (`concurrency: 1`) and marks
-  every queued assessment `'failed'`.
-- **Current mitigation:** `assessment` queue runs at `concurrency: 1` with 3
-  attempts and 60s exponential backoff; failed assessments retain checkpoints and
-  can be retried after credentials or quota recover.
-- **Potential follow-up:** fail fast or pause/alert on `AuthenticationError`
-  without burning attempts across the backlog, and honor `Retry-After` or apply a
-  provider-level cooldown on `RateLimitError` so quota windows delay assessment
-  delivery rather than exhausting all queued jobs.
-- **Investigation required:** BullMQ worker pause/rate-limit primitives vs.
-  SQLite-backed cooldown state, interaction with `removeOnFail: false` and
-  `jobId: 'listing-${id}'`, and whether auth/rate-limit outages should emit an
-  `operational_notifications` entry.
-- **Acceptance boundary if implemented:** preserve bounded retries for per-listing
-  transient errors while preventing a provider-wide 401/403/429 window from
-  exhausting waiting jobs in the `assessment` queue.
+- **Original scenario:** Provider-wide limits or authentication failures could
+  consume the bounded retries of every queued assessment.
+- **Current mitigation:** a persisted provider gate pauses or cools down
+  assessment delivery for classified limits and credential failures without
+  spending listing retry attempts. Manual recovery tests one queued listing;
+  previously failed assessments still require explicit retry. Redis-backed tests
+  cover restart, delayed delivery, concurrent resume, and backlog recovery.
+- **Accepted residual risk:** a crash or lock loss during deferral may fail the
+  single in-flight listing; explicit retry remains available. Provider-wide 5xx
+  outages still use ordinary per-listing retries. Revisit if either occurs in
+  practice.
 
 ## TD-003 — Handle anti-bot HTTP 403/401 crawl responses and `terminal` stage retryability
 

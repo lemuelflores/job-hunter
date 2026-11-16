@@ -122,7 +122,15 @@ export function startAssessmentWorker(
   return queues.startWorker(
     store,
     'assessment',
-    (id) => assessJob(store, id, loadDocuments, assess, signal),
+    (id, hooks, requestSignal) =>
+      assessJob(
+        store,
+        id,
+        loadDocuments,
+        assess,
+        requestSignal ?? signal,
+        hooks,
+      ),
     signal,
   );
 }

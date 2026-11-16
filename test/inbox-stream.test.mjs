@@ -352,6 +352,7 @@ test('stream delivers notification and health transitions as they occur', async 
     workers: 'ready',
     scheduler: 'ready',
     redis: 'ready',
+    assessment: null,
   });
 
   const noteId = store.addNotification({
@@ -382,5 +383,76 @@ test('stream delivers notification and health transitions as they occur', async 
   assert.equal(recoveryEvent.message.type, 'health');
   assert.equal(recoveryEvent.message.health.redis, 'ready');
 
+  await stream.cancel();
+});
+
+test('stream delivers assessment pause, armed, probing and recovery states', async (t) => {
+  const store = new SqliteStore(':memory:');
+  const now = 10_000;
+  const policy = {
+    baseMs: 10_000,
+    maxDelayMs: 60_000,
+    maxFailures: 2,
+    maxMs: 90_000,
+  };
+  store.initializeAssessmentGate('chatgpt', now);
+  const hub = new InboxStreamHub({
+    openStore: () => store,
+    closeStoreOnIdle: false,
+    redisHealth: async () => 'ready',
+    schedulerExpected: async () => false,
+    now: () => now,
+    pollIntervalMs: 0,
+    healthIntervalMs: 0,
+    heartbeatIntervalMs: 0,
+  });
+  t.after(() => {
+    hub.close();
+    store.close();
+  });
+  const stream = createReader(await hub.subscribe(store.inboxState()));
+  assert.equal(
+    (await stream.nextFrame()).message.health.assessment.state,
+    'running',
+  );
+
+  store.transitionAssessmentGate(
+    { type: 'pause', now, error: 'Sign in again', resetAt: now + 60_000 },
+    policy,
+  );
+  hub.pollOnce();
+  let event = await stream.nextFrame();
+  assert.equal(event.message.health.assessment.state, 'paused');
+  assert.equal(event.message.health.assessment.resumeState, 'idle');
+  assert.equal(
+    event.message.health.assessment.resetAt,
+    new Date(now + 60_000).toISOString(),
+  );
+
+  store.requestAssessmentResume();
+  hub.pollOnce();
+  event = await stream.nextFrame();
+  assert.equal(event.message.health.assessment.resumeState, 'waiting_for_job');
+
+  assert.equal(
+    store.acquireAssessmentSlot('chatgpt', now, 'probe').action,
+    'run_probe',
+  );
+  hub.pollOnce();
+  event = await stream.nextFrame();
+  assert.equal(event.message.health.assessment.resumeState, 'probing');
+
+  assert.equal(
+    store.finishAssessmentProbe(
+      'probe',
+      now + 1,
+      { type: 'success', now: now + 1 },
+      policy,
+    ),
+    true,
+  );
+  hub.pollOnce();
+  event = await stream.nextFrame();
+  assert.equal(event.message.health.assessment.state, 'running');
   await stream.cancel();
 });

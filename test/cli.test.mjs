@@ -7,6 +7,106 @@ import { test } from 'node:test';
 import { main } from '../src/entrypoints/cli.ts';
 import { SqliteStore } from '../src/infra/sqlite.ts';
 
+test('resume reports the persisted provider and armed recovery state', async (t) => {
+  const output = t.mock.method(console, 'log', () => {});
+  const store = new SqliteStore(':memory:');
+  store.initializeAssessmentGate('gemini', 1000);
+  store.transitionAssessmentGate(
+    { type: 'pause', now: 2000, error: 'Check key', resetAt: null },
+    {
+      baseMs: 10_000,
+      maxDelayMs: 60_000,
+      maxFailures: 2,
+      maxMs: 90_000,
+    },
+  );
+  const queues = {
+    resumeAssessment: async (db) => {
+      db.requestAssessmentResume();
+      return db.assessmentGate();
+    },
+    close: async () => {},
+  };
+  assert.equal(
+    await main(['resume'], {
+      createStore: async () => store,
+      createReviewQueues: async () => queues,
+    }),
+    0,
+  );
+  assert.deepEqual(JSON.parse(output.mock.calls[0].arguments[0]), {
+    state: 'paused',
+    provider: 'gemini',
+    resumeState: 'waiting_for_job',
+  });
+});
+
+test('successful ChatGPT authentication arms a paused ChatGPT gate', async (t) => {
+  t.mock.method(process, 'loadEnvFile', () => {});
+  const previousProvider = process.env.MODEL_PROVIDER;
+  process.env.MODEL_PROVIDER = 'chatgpt';
+  t.after(() => {
+    if (previousProvider === undefined) delete process.env.MODEL_PROVIDER;
+    else process.env.MODEL_PROVIDER = previousProvider;
+  });
+  t.mock.method(console, 'log', () => {});
+  const store = new SqliteStore(':memory:');
+  store.initializeAssessmentGate('chatgpt', 1000);
+  store.transitionAssessmentGate(
+    { type: 'pause', now: 2000, error: 'Sign in', resetAt: null },
+    {
+      baseMs: 10_000,
+      maxDelayMs: 60_000,
+      maxFailures: 2,
+      maxMs: 90_000,
+    },
+  );
+  const queues = {
+    resumeAssessment: async (db) => db.requestAssessmentResume(),
+    close: async () => {},
+  };
+  let armed = false;
+  queues.close = async () => {
+    armed = store.assessmentGate().resumeRequested === 1;
+  };
+  assert.equal(
+    await main(['auth'], {
+      createStore: async () => store,
+      createReviewQueues: async () => queues,
+      createLlm: () => ({ authenticate: async () => {} }),
+    }),
+    0,
+  );
+  assert.equal(armed, true);
+});
+
+for (const provider of ['gemini', 'groq']) {
+  test(`ChatGPT authentication does not resume a paused ${provider} gate`, async (t) => {
+    t.mock.method(process, 'loadEnvFile', () => {});
+    t.mock.method(console, 'log', () => {});
+    const previousProvider = process.env.MODEL_PROVIDER;
+    process.env.MODEL_PROVIDER = 'chatgpt';
+    t.after(() => {
+      if (previousProvider === undefined) delete process.env.MODEL_PROVIDER;
+      else process.env.MODEL_PROVIDER = previousProvider;
+    });
+    const store = new SqliteStore(':memory:');
+    store.initializeAssessmentGate(provider, 1000);
+    store.transitionAssessmentGate(
+      { type: 'pause', now: 2000, error: 'Check key', resetAt: null },
+      { baseMs: 10_000, maxDelayMs: 60_000, maxFailures: 2, maxMs: 90_000 },
+    );
+    assert.equal(
+      await main(['auth'], {
+        createStore: async () => store,
+        createReviewQueues: async () => assert.fail('unexpected resume'),
+        createLlm: () => ({ authenticate: async () => {} }),
+      }),
+      0,
+    );
+  });
+}
+
 // Shared Arrange: copy the application so path and broken-installation checks stay isolated.
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'job-hunter-cli-'));

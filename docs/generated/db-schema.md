@@ -6,7 +6,7 @@ to inspect without reverse-engineering them from code.
 ## Source
 
 - **Derived from:** `src/infra/sqlite.ts` (`SqliteStore` constructor and migrations)
-- **Last refreshed:** `2026-11-13`
+- **Last refreshed:** `2026-11-16`
 
 ## Notes
 
@@ -14,6 +14,28 @@ to inspect without reverse-engineering them from code.
 - Update this file whenever tables, columns, triggers, or indexes in `src/infra/sqlite.ts` change.
 
 ## Tables
+
+### `assessment_gate`
+
+Persistence for the assessment worker's provider gate and recovery probe.
+Queue coordination and recovery remain under development.
+
+```sql
+CREATE TABLE assessment_gate (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  provider TEXT NOT NULL CHECK(provider IN ('chatgpt','gemini','groq')),
+  state TEXT NOT NULL CHECK(state IN ('running','cooling_down','paused')),
+  failures INTEGER NOT NULL DEFAULT 0,
+  entered_at INTEGER NOT NULL,
+  cooldown_until INTEGER NOT NULL DEFAULT 0,
+  reset_at INTEGER,
+  resume_requested INTEGER NOT NULL DEFAULT 0 CHECK(resume_requested IN (0,1)),
+  probe_token TEXT,
+  probe_lease_until INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  last_classification TEXT
+);
+```
 
 ### `jobs`
 

@@ -1,4 +1,5 @@
 import type { SqliteStore } from '../infra/sqlite.ts';
+import { diagnosticError } from '../infra/worker-diagnostics.ts';
 import {
   formatCursor,
   type Health,
@@ -74,9 +75,27 @@ export async function evaluateOperationalHealth(
     options.startedAt,
     schedulerExpected,
   );
+  const gate = store.findAssessmentGate();
   return {
     ...health,
     redis: combinedRedisHealth(redis, health.redis),
+    assessment: gate
+      ? {
+          state: gate.state,
+          provider: gate.provider,
+          reason: gate.lastError
+            ? diagnosticError(new Error(gate.lastError)).message
+            : null,
+          resetAt:
+            gate.resetAt === null ? null : new Date(gate.resetAt).toISOString(),
+          resumeState:
+            gate.probeToken && gate.probeLeaseUntil > options.now
+              ? 'probing'
+              : gate.resumeRequested
+                ? 'waiting_for_job'
+                : 'idle',
+        }
+      : null,
   };
 }
 
@@ -85,7 +104,8 @@ function sameHealth(a: Health | null, b: Health): boolean {
     a !== null &&
     a.workers === b.workers &&
     a.scheduler === b.scheduler &&
-    a.redis === b.redis
+    a.redis === b.redis &&
+    JSON.stringify(a.assessment) === JSON.stringify(b.assessment)
   );
 }
 

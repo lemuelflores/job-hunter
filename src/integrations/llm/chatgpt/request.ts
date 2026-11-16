@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { classifyRateLimit, readErrorBody, retryAfterMs } from '../classify.ts';
 import {
   AuthenticationError,
   type ModelOptions,
@@ -82,9 +83,10 @@ export function createRequest({
 export const request = createRequest();
 
 async function rejectHttpError(response: Response): Promise<never> {
+  const body = await readErrorBody(response);
   const parsed = v.safeParse(
     v.object({ error: v.optional(v.object({ code: v.optional(v.string()) })) }),
-    await response.json().catch(() => null),
+    body,
   );
   const code = parsed.success ? parsed.output.error?.code : undefined;
   const safeCode = code && /^[a-z0-9_]{1,100}$/.test(code) ? `; ${code}` : '';
@@ -94,8 +96,14 @@ async function rejectHttpError(response: Response): Promise<never> {
       ? `; request ${requestId}`
       : '';
   const message = `ChatGPT HTTP ${response.status}${safeCode}${safeId}`;
-  if (response.status === 401) throw new AuthenticationError(message);
-  if (response.status === 429) throw new RateLimitError(message);
+  if (response.status === 401 || response.status === 403)
+    throw new AuthenticationError(message);
+  if (response.status === 429)
+    throw new RateLimitError(
+      message,
+      classifyRateLimit('chatgpt', response.headers, body),
+      retryAfterMs('chatgpt', response.headers, body, Date.now()),
+    );
   throw new Error(message);
 }
 
@@ -111,8 +119,7 @@ async function validateModel(
     signal,
     headers: { Authorization: `Bearer ${access}` },
   });
-  if (!catalog.ok)
-    throw new Error(`ChatGPT model catalog HTTP ${catalog.status}`);
+  if (!catalog.ok) await rejectHttpError(catalog);
   const parsed = v.safeParse(
     v.object({
       models: v.array(v.object({ slug: v.string(), visibility: v.string() })),
@@ -129,13 +136,28 @@ async function validateModel(
     );
 }
 
-function rejectStreamError(type: string, code: unknown): never {
+function rejectStreamError(
+  type: string,
+  detail: {
+    code?: unknown;
+    type?: unknown;
+    resets_at?: unknown;
+    message?: unknown;
+  },
+): never {
+  const { code } = detail;
   const safeCode =
     typeof code === 'string' && /^[a-z0-9_]{1,100}$/.test(code)
       ? `: ${code}`
       : '';
-  if (code === 'subscription_sharing_usage_limit_exceeded')
-    throw new RateLimitError(`ChatGPT ${type}${safeCode}`);
+  const body = { error: detail };
+  const classification = classifyRateLimit('chatgpt', new Headers(), body);
+  if (classification !== 'UNKNOWN')
+    throw new RateLimitError(
+      `ChatGPT ${type}${safeCode}`,
+      classification,
+      retryAfterMs('chatgpt', new Headers(), body, Date.now()),
+    );
   throw new Error(`ChatGPT ${type}${safeCode}`);
 }
 
@@ -152,7 +174,10 @@ async function readResponse(response: Response): Promise<string> {
     if (
       ['error', 'response.failed', 'response.incomplete'].includes(event.type)
     ) {
-      rejectStreamError(event.type, event.response?.error?.code ?? event.code);
+      rejectStreamError(
+        event.type,
+        event.response?.error ?? event.error ?? { code: event.code },
+      );
     }
     if (
       event.type === 'response.refusal.delta' ||

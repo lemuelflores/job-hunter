@@ -49,3 +49,8 @@ a structured report that supports fast, high-confidence triage.
 
 - **Exhausted LLM retries (`failed`):** Listing displays `processing: 'failed'` and the error message in the inbox; the user can click **Retry** in the UI or run `pnpm job-hunter retry --stage assessment --id <id>`.
 - **Blocked by terminal crawl (`blocked`):** When `crawl` is `'terminal'`, `assessment` transitions to `'blocked'` (`processing: 'unavailable'`) and no LLM call is made.
+- **Provider limit or authentication failure:** The assessment worker pauses or
+  temporarily cools down its queue without consuming a listing's delivery
+  attempts. A paused gate can be tested using `pnpm job-hunter resume` or the
+  inbox banner. Manual recovery tests one listing, even before a displayed
+  provider reset time; a failed test leaves the gate paused.

@@ -1,9 +1,6 @@
 import * as v from 'valibot';
-import {
-  AuthenticationError,
-  type LlmRequest,
-  RateLimitError,
-} from '../types.ts';
+import { rejectKeyProviderError } from '../http-error.ts';
+import { AuthenticationError, type LlmRequest } from '../types.ts';
 
 export interface GroqRequestDependencies {
   apiKey?: string;
@@ -96,13 +93,7 @@ export function createRequest({
         }),
       },
     );
-    if ([401, 403].includes(response.status))
-      throw new AuthenticationError(
-        `Groq HTTP ${response.status}; check GROQ_API_KEY`,
-      );
-    if (response.status === 429)
-      throw new RateLimitError('Groq HTTP 429; quota/rate limit reached');
-    if (!response.ok) throw new Error(`Groq HTTP ${response.status}`);
+    if (!response.ok) await rejectKeyProviderError('groq', response);
     return readResponse(response);
   };
 }

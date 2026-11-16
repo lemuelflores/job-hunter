@@ -39,6 +39,13 @@ function isJson(request: Request): boolean {
   return type?.split(';', 1)[0].trim().toLowerCase() === 'application/json';
 }
 
+function isNotificationMutation(path: string): boolean {
+  return (
+    path === '/api/inbox/notifications/read' ||
+    path === '/api/inbox/notifications/clear'
+  );
+}
+
 async function readBody(request: Request): Promise<unknown> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error('Invalid request');
@@ -63,6 +70,7 @@ export interface InboxDependencies {
   port: number;
   retry(stage: Stage, id: number): Promise<void>;
   enqueue(stage: Stage, id: number): Promise<void>;
+  resume?(): Promise<void>;
   schedulerExpected?(): Promise<boolean>;
   redisHealth(): Promise<'ready' | 'unavailable'>;
   streamHub?: InboxStreamHub;
@@ -160,6 +168,28 @@ function updateNotifications(
   return json({ ok: true, ...snapshot });
 }
 
+async function resumeAssessment(
+  deps: InboxDependencies,
+  hub: InboxStreamHub,
+  body: unknown,
+): Promise<Response> {
+  if (!v.safeParse(v.strictObject({}), body).success)
+    return json({ error: 'Invalid request payload' }, 400);
+  if (deps.store.findAssessmentGate()?.state === 'cooling_down')
+    return json(
+      { error: 'Assessment cooldown is active; automatic probe scheduled' },
+      409,
+    );
+  try {
+    if (!deps.resume) throw new Error('Resume unavailable');
+    await deps.resume();
+    hub.notify();
+    return json({ ok: true });
+  } catch {
+    return json({ error: 'Assessment recovery could not be started' }, 503);
+  }
+}
+
 async function mutation(
   request: Request,
   path: string,
@@ -179,10 +209,8 @@ async function mutation(
     return json({ error: 'Invalid request body' }, 400);
   }
   if (path === '/api/inbox/status') return updateStatus(deps.store, hub, body);
-  if (
-    path === '/api/inbox/notifications/read' ||
-    path === '/api/inbox/notifications/clear'
-  )
+  if (path === '/api/inbox/resume') return resumeAssessment(deps, hub, body);
+  if (isNotificationMutation(path))
     return updateNotifications(deps.store, hub, path, body);
   if (path === '/api/inbox/add') {
     const parsed = v.safeParse(v.strictObject({ url: v.string() }), body);
@@ -282,6 +310,7 @@ export function createInboxHandler(deps: InboxDependencies) {
       ![
         '/api/inbox/status',
         '/api/inbox/retry',
+        '/api/inbox/resume',
         '/api/inbox/add',
         '/api/inbox/notifications/read',
         '/api/inbox/notifications/clear',

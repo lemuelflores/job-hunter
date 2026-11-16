@@ -125,6 +125,10 @@ test('default login and reviews share app-root .auth.json', async (t) => {
     new URL('../src/integrations/llm/types.ts', import.meta.url),
     join(directory, '..', 'types.ts'),
   );
+  await copyFile(
+    new URL('../src/integrations/llm/classify.ts', import.meta.url),
+    join(directory, '..', 'classify.ts'),
+  );
   const provider = await import(pathToFileURL(join(directory, 'auth.ts')).href);
   // Act: sign in through the copied provider's default credential location.
   let authorize;

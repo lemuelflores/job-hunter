@@ -73,6 +73,14 @@ async function handle(request: Request): Promise<Response> {
       redisHealth: checkRedisHealth,
       schedulerExpected,
       streamHub,
+      resume: async () => {
+        const queues = new ReviewQueues();
+        try {
+          await queues.resumeAssessment(store);
+        } finally {
+          await queues.close();
+        }
+      },
       enqueue: async (stage, id) => {
         const queues = new ReviewQueues();
         try {

@@ -109,6 +109,60 @@ test('production inbox displays and updates isolated saved reviews', {
   const page = await browser.newPage();
   await page.goto(base);
   await t.test(
+    'paused assessment banner resumes a recovery probe',
+    async () => {
+      const database = new SqliteStore(path);
+      const now = Date.now();
+      try {
+        database.initializeAssessmentGate('gemini', now);
+        database.transitionAssessmentGate(
+          {
+            type: 'pause',
+            now,
+            error: 'Check Gemini access',
+            resetAt: now + 3_600_000,
+          },
+          { baseMs: 10_000, maxDelayMs: 60_000, maxFailures: 2, maxMs: 90_000 },
+        );
+        await expect(
+          page.getByText('Assessments paused · gemini'),
+        ).toBeVisible();
+        await expect(page.getByText(/before that time/)).toBeVisible();
+        await page.route('**/api/inbox/resume', (route) =>
+          route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: '{}',
+          }),
+        );
+        await page.getByRole('button', { name: 'Resume', exact: true }).click();
+        await expect(
+          page
+            .getByRole('alert')
+            .filter({ hasText: 'Could not start assessment recovery' }),
+        ).toBeVisible();
+        await page.unroute('**/api/inbox/resume');
+        await page.getByRole('button', { name: 'Resume', exact: true }).click();
+        await expect(page.getByText(/Resume armed/)).toBeVisible();
+        assert.equal(
+          database.acquireAssessmentSlot('gemini', Date.now(), 'browser-probe')
+            .action,
+          'run_probe',
+        );
+        await expect(page.getByText(/Testing provider recovery/)).toBeVisible();
+      } finally {
+        database.transitionAssessmentGate(
+          { type: 'success', now: Date.now() },
+          { baseMs: 10_000, maxDelayMs: 60_000, maxFailures: 2, maxMs: 90_000 },
+        );
+        database.close();
+      }
+      await expect(page.getByText('Assessments paused · gemini')).toHaveCount(
+        0,
+      );
+    },
+  );
+  await t.test(
     'notification history and new failures stay distinct',
     async () => {
       const database = new SqliteStore(path);

@@ -15,9 +15,11 @@ export function notificationMessage(item: Notification): string {
 export function HealthAlerts({
   health,
   stale,
+  onResume,
 }: {
   health: Health | null;
   stale: boolean;
+  onResume: () => Promise<void>;
 }) {
   if (stale)
     return (
@@ -44,7 +46,8 @@ export function HealthAlerts({
     messages.push(
       'Workers are not ready or have not reported recently. Check the process.',
     );
-  if (!messages.length) return null;
+  const gate = health.assessment;
+  if (!messages.length && gate?.state !== 'paused') return null;
   return (
     <div className="operational-alerts" role="status">
       {messages.map((message) => (
@@ -52,6 +55,64 @@ export function HealthAlerts({
           <p>{message}</p>
         </div>
       ))}
+      {gate?.state === 'paused' && (
+        <AssessmentAlert health={health} onResume={onResume} />
+      )}
+    </div>
+  );
+}
+
+function AssessmentAlert({
+  health,
+  onResume,
+}: {
+  health: Health;
+  onResume: () => Promise<void>;
+}) {
+  const [resumeError, setResumeError] = useState('');
+  const [resuming, setResuming] = useState(false);
+  const gate = health.assessment;
+  if (!gate) return null;
+  return (
+    <div className="operational-alert">
+      <p>Assessments paused · {gate.provider}</p>
+      {gate.reason && <p>{gate.reason}</p>}
+      {gate.resetAt && (
+        <p>
+          Provider reset time: {new Date(gate.resetAt).toLocaleString()}.
+          {Date.parse(gate.resetAt) > Date.now() &&
+            ' Resuming now tests one queued listing before that time.'}
+        </p>
+      )}
+      {gate.resumeState === 'waiting_for_job' && (
+        <p>
+          Resume armed — waiting for the next queued listing to test recovery.
+        </p>
+      )}
+      {gate.resumeState === 'probing' && (
+        <p>Testing provider recovery on the next queued listing…</p>
+      )}
+      {gate.resumeState === 'idle' && (
+        <button
+          type="button"
+          className="button"
+          disabled={resuming}
+          onClick={async () => {
+            setResumeError('');
+            setResuming(true);
+            try {
+              await onResume();
+            } catch {
+              setResumeError('Could not start assessment recovery. Try again.');
+            } finally {
+              setResuming(false);
+            }
+          }}
+        >
+          {resuming ? 'Starting…' : 'Resume'}
+        </button>
+      )}
+      {resumeError && <p role="alert">{resumeError}</p>}
     </div>
   );
 }

@@ -142,6 +142,10 @@ Use a fixed directional layer model so modules do not accumulate ad hoc cross-im
   without its downstream enqueue, or repeat an external call before its result is
   saved. Operations must remain checkpoint-aware; `repair` restores missing
   pending delivery without granting failed stages more attempts.
+- **Assessment gate:** SQLite persists provider-wide cooldowns, pauses, and
+  fenced recovery probes; the assessment worker reconciles BullMQ delivery to
+  that state. Provider limits and credential failures defer listings without
+  consuming their retry budgets. Explicit resume tests one eligible listing.
 - **Failures have different meanings:** transient extraction/model failures use
   bounded delivery retries. Permanent listing-page failures terminate crawling
   and block assessment. Explicit retry resets an exhausted stage without letting
@@ -199,10 +203,10 @@ replacement for domain storage.
   Commits happen before queue dispatch; stage generations, idempotent task IDs,
   and `repair` must remain aligned (see `TD-001` in
   `docs/exec-plans/tech-debt-tracker.md`).
-- **Upstream rate-limit and anti-bot behavior (`src/integrations/`):** Sustained
-  LLM 429/401 windows (`TD-002`) and non-404/410 Firecrawl 403/401 responses
-  (`TD-003`) require careful distinction between transient provider faults and
-  permanent listing failures.
+- **Upstream rate-limit and anti-bot behavior (`src/integrations/`):** LLM
+  provider limits and non-404/410 Firecrawl 403/401 responses (`TD-003`)
+  require careful distinction between transient provider faults and permanent
+  listing failures.
 
 ## Verification strategy
 

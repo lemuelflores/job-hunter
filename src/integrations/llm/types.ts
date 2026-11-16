@@ -1,4 +1,5 @@
 import type { Assessment } from '../../core/assessment.ts';
+import type { RateClassification } from './classify.ts';
 
 export interface ModelOptions {
   model?: string;
@@ -38,4 +39,18 @@ export interface LlmProvider {
 }
 
 export class AuthenticationError extends Error {}
-export class RateLimitError extends Error {}
+export class CandidateDocumentsError extends Error {}
+export class RateLimitError extends Error {
+  readonly classification: RateClassification;
+  readonly retryAfterMs: number | null;
+
+  constructor(
+    message: string,
+    classification: RateClassification = 'UNKNOWN',
+    retryAfterMs: number | null = null,
+  ) {
+    super(message);
+    this.classification = classification;
+    this.retryAfterMs = retryAfterMs;
+  }
+}

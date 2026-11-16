@@ -747,7 +747,20 @@ export function LiveInbox({
         </div>
       )}
       <ReviewScreen
-        alertContent={<HealthAlerts health={health} stale={refreshError} />}
+        alertContent={
+          <HealthAlerts
+            health={health}
+            stale={refreshError}
+            onResume={async () => {
+              const response = await fetch('/api/inbox/resume', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: '{}',
+              });
+              if (!response.ok) throw new Error('Could not resume assessment');
+            }}
+          />
+        }
         addControl={
           <div className="review__actions">
             <NotificationBell

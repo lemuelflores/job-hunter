@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import * as v from 'valibot';
+import { retryAfterMs } from '../classify.ts';
 import {
   AuthenticationError,
   type AuthOptions,
@@ -131,7 +132,11 @@ async function exchange(
     },
   );
   if (response.status === 429)
-    throw new RateLimitError('ChatGPT token exchange HTTP 429');
+    throw new RateLimitError(
+      'ChatGPT token exchange HTTP 429',
+      'UNKNOWN',
+      retryAfterMs('chatgpt', response.headers, null, Date.now()),
+    );
   if (response.status >= 500)
     throw new Error(`ChatGPT token exchange HTTP ${response.status}`);
   if (!response.ok)

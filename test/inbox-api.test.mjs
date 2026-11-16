@@ -37,6 +37,78 @@ test('GET reports a working Redis connection without process heartbeats', async 
   assert.equal(body.health.redis, 'ready');
 });
 
+test('inbox exposes paused assessment status and accepts a recovery request', async (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.initializeAssessmentGate('gemini', 1000);
+  store.transitionAssessmentGate(
+    { type: 'pause', now: 2000, error: 'Check key', resetAt: 100_000 },
+    {
+      baseMs: 10_000,
+      maxDelayMs: 60_000,
+      maxFailures: 2,
+      maxMs: 90_000,
+    },
+  );
+  const handler = createInboxHandler({
+    store,
+    port: 3000,
+    redisHealth: async () => 'ready',
+    enqueue: async () => {},
+    retry: async () => {},
+    resume: async () => store.requestAssessmentResume(),
+  });
+  const snapshot = await (await handler(request('/api/inbox'))).json();
+  assert.equal(snapshot.health.assessment.state, 'paused');
+  assert.equal(snapshot.health.assessment.resumeState, 'idle');
+  const response = await handler(
+    request('/api/inbox/resume', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.equal(store.assessmentGate().resumeRequested, 1);
+});
+
+test('resume rejects requests while automatic cooldown is active', async (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.initializeAssessmentGate('groq', 1000);
+  store.transitionAssessmentGate(
+    {
+      type: 'rate_limit',
+      now: 2000,
+      classification: 'TRANSIENT',
+      retryAfterMs: null,
+      error: 'Rate limited',
+    },
+    {
+      baseMs: 10_000,
+      maxDelayMs: 60_000,
+      maxFailures: 2,
+      maxMs: 90_000,
+    },
+  );
+  const handler = createInboxHandler({
+    store,
+    port: 3000,
+    redisHealth: async () => 'ready',
+    enqueue: async () => {},
+    retry: async () => {},
+    resume: async () => assert.fail('unexpected resume'),
+  });
+  const response = await handler(
+    request('/api/inbox/resume', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    }),
+  );
+  assert.equal(response.status, 409);
+});
+
 function request(path, options = {}) {
   return new Request(`http://localhost:3000${path}`, {
     ...options,

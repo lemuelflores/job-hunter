@@ -261,7 +261,33 @@ export async function main(
     }),
     auth: defineCommand({
       meta: { description: 'Sign in with your ChatGPT subscription' },
-      run: () => authenticate(deps.createLlm()),
+      run: async () => {
+        await authenticate(deps.createLlm());
+        if ((process.env.MODEL_PROVIDER ?? 'chatgpt') !== 'chatgpt') return;
+        const store = await database();
+        const gate = store.findAssessmentGate();
+        if (gate?.state === 'paused' && gate.provider === 'chatgpt')
+          await (await reviewQueues()).resumeAssessment(store);
+      },
+    }),
+    resume: defineCommand({
+      meta: { description: 'Test recovery of paused assessments' },
+      run: async () => {
+        const gate = await (await reviewQueues()).resumeAssessment(
+          await database(),
+        );
+        console.log(
+          JSON.stringify({
+            state: gate.state,
+            provider: gate.provider,
+            resumeState: gate.probeToken
+              ? 'probing'
+              : gate.resumeRequested
+                ? 'waiting_for_job'
+                : 'idle',
+          }),
+        );
+      },
     }),
     jobs: defineCommand({
       meta: { description: 'Print saved active jobs as JSON' },

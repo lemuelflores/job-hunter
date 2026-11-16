@@ -17,9 +17,16 @@ function parseCommand(buffer) {
   return { args, offset };
 }
 
-function reply(available, command) {
+function reply(available, args) {
   if (!available) return '-ERR unavailable\r\n';
-  return command.toUpperCase() === 'PING' ? '+PONG\r\n' : '+OK\r\n';
+  const command = args[0].toUpperCase();
+  if (
+    (command === 'EVAL' || command === 'EVALSHA') &&
+    args[2] === '1' &&
+    args.at(-1) === 'wait'
+  )
+    return '*1\r\n:0\r\n';
+  return command === 'PING' ? '+PONG\r\n' : '+OK\r\n';
 }
 
 export async function redisServer(t) {
@@ -33,7 +40,7 @@ export async function redisServer(t) {
         const command = parseCommand(buffer);
         if (!command) return;
         buffer = buffer.slice(command.offset);
-        socket.write(reply(available, command.args[0]));
+        socket.write(reply(available, command.args));
       }
     });
   });

@@ -55,6 +55,17 @@ export const healthSchema = v.object({
   workers: healthState,
   scheduler: healthState,
   redis: healthState,
+  assessment: v.optional(
+    v.nullable(
+      v.object({
+        state: v.picklist(['running', 'cooling_down', 'paused']),
+        provider: v.picklist(['chatgpt', 'gemini', 'groq']),
+        reason: v.nullable(v.string()),
+        resetAt: v.nullable(v.string()),
+        resumeState: v.picklist(['idle', 'waiting_for_job', 'probing']),
+      }),
+    ),
+  ),
 });
 export type Health = v.InferOutput<typeof healthSchema>;
 

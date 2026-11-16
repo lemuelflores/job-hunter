@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Queue } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { main } from '../src/entrypoints/cli.ts';
 import { createLlm, GOOGLE_ATS } from '../src/entrypoints/compose.ts';
 import { startDiscoveryScheduler } from '../src/entrypoints/scheduler.ts';
@@ -17,6 +17,10 @@ import {
 } from '../src/entrypoints/workers.ts';
 import { DiscoveryQueue, ReviewQueues } from '../src/infra/bullmq.ts';
 import { SqliteStore } from '../src/infra/sqlite.ts';
+import {
+  CandidateDocumentsError,
+  RateLimitError,
+} from '../src/integrations/llm/types.ts';
 import { reviewJobs } from '../src/workflow/review-jobs.ts';
 import {
   assessment,
@@ -140,6 +144,255 @@ test('queue dispatch, recovery and process lifecycle', {
     });
     return f;
   }
+
+  await t.test(
+    'hard provider limit preserves waiting assessments until recovery',
+    async (t) => {
+      const f = fixture(t);
+      f.store.saveResults([1, 2, 3, 4, 5, 6].map(result));
+      for (const id of [1, 2, 3, 4, 5]) {
+        f.store.saveListingText(id, 'Full description');
+        f.store.activateAssessment(id);
+        await f.queues.enqueue('assessment', id);
+      }
+      f.store.saveListingText(6, 'Full description');
+      f.store.activateAssessment(6);
+      await f.queues.queues.assessment.add(
+        'assessment',
+        { id: 6 },
+        { jobId: 'listing-6', delay: 60_000 },
+      );
+      let calls = 0;
+      const worker = await startAssessmentWorker(
+        f.store,
+        f.queues,
+        async () => ({ cv: 'cv', profile: 'profile' }),
+        async () => {
+          calls++;
+          if (calls === 1)
+            throw new RateLimitError('Plan limit reached', 'HARD_LIMIT');
+          return assessment;
+        },
+      );
+      try {
+        await until(
+          () => f.store.assessmentGate().state === 'paused',
+          'assessment gate to pause',
+        );
+        assert.equal(calls, 1);
+        assert.equal(
+          f.store.stages(1).find((stage) => stage.stage === 'assessment').state,
+          'pending',
+        );
+        const task = await f.queues.queues.assessment.getJob('listing-1');
+        assert.equal(task.attemptsMade, 0);
+        await f.queues.resumeAssessment(f.store);
+        await until(
+          () => f.store.getAssessment(5),
+          'assessment backlog to complete',
+        );
+        assert.equal(f.store.assessmentGate().state, 'running');
+        const delayed = await f.queues.queues.assessment.getJob('listing-6');
+        assert.equal(await delayed.getState(), 'delayed');
+        assert.equal(delayed.attemptsMade, 0);
+        assert.equal(f.store.getAssessment(6), undefined);
+      } finally {
+        await worker.close();
+      }
+    },
+  );
+
+  await t.test(
+    'a paused gate survives worker restart and concurrent resumes admit one probe',
+    async (t) => {
+      const f = fixture(t);
+      f.store.saveResults([1, 2].map(result));
+      for (const id of [1, 2]) {
+        f.store.saveListingText(id, 'Full description');
+        f.store.activateAssessment(id);
+        await f.queues.enqueue('assessment', id);
+      }
+      let calls = 0;
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      const assess = async () => {
+        calls++;
+        if (calls === 1)
+          throw new RateLimitError('Plan limit reached', 'HARD_LIMIT');
+        if (calls === 2) await held;
+        return assessment;
+      };
+      const start = () =>
+        startAssessmentWorker(
+          f.store,
+          f.queues,
+          async () => ({ cv: 'cv', profile: 'profile' }),
+          assess,
+        );
+      let worker = await start();
+      try {
+        await until(() => f.store.assessmentGate().state === 'paused');
+        await worker.close();
+        worker = await start();
+        assert.equal(calls, 1);
+        await Promise.all([
+          f.queues.resumeAssessment(f.store),
+          f.queues.resumeAssessment(f.store),
+        ]);
+        await until(
+          () => Boolean(f.store.assessmentGate().probeToken) && calls === 2,
+        );
+        assert.equal(calls, 2);
+        assert.equal(f.store.assessmentGate().state, 'paused');
+        release();
+        await until(() => Boolean(f.store.getAssessment(2)));
+        assert.equal(f.store.assessmentGate().state, 'running');
+      } finally {
+        release();
+        await worker.close();
+      }
+    },
+  );
+
+  await t.test(
+    'a queue read failure leaves manual recovery retryable',
+    async (t) => {
+      const f = fixture(t);
+      f.store.initializeAssessmentGate('chatgpt', Date.now());
+      f.store.transitionAssessmentGate(
+        { type: 'pause', now: Date.now(), error: 'Sign in', resetAt: null },
+        {
+          baseMs: 10_000,
+          maxDelayMs: 60_000,
+          maxFailures: 2,
+          maxMs: 90_000,
+        },
+      );
+      t.mock.method(f.queues.queues.assessment, 'getWaitingCount', async () => {
+        throw new Error('Redis unavailable');
+      });
+      await assert.rejects(
+        f.queues.resumeAssessment(f.store),
+        /Redis unavailable/,
+      );
+      assert.equal(f.store.assessmentGate().resumeRequested, 0);
+    },
+  );
+
+  await t.test(
+    'failure reconciliation ignores assessment deferral markers',
+    async (t) => {
+      const f = fixture(t);
+      f.store.saveResults([result(1)]);
+      f.store.saveListingText(1, 'Full description');
+      f.store.activateAssessment(1);
+      t.mock.method(f.queues.queues.assessment, 'getJob', async () => ({
+        getState: async () => 'failed',
+        failedReason: Worker.RateLimitError().message,
+      }));
+      await f.queues.syncFailures(f.store, 1);
+      assert.equal(
+        f.store.stages(1).find((stage) => stage.stage === 'assessment').state,
+        'pending',
+      );
+    },
+  );
+
+  await t.test(
+    'missing candidate documents pause without consuming an attempt',
+    async (t) => {
+      const f = fixture(t);
+      f.store.saveResults([result(1)]);
+      f.store.saveListingText(1, 'Full description');
+      f.store.activateAssessment(1);
+      await f.queues.enqueue('assessment', 1);
+      const worker = await startAssessmentWorker(
+        f.store,
+        f.queues,
+        async () => {
+          throw new CandidateDocumentsError('Cannot read CV');
+        },
+        async () => assert.fail('unexpected model request'),
+      );
+      try {
+        await until(() => f.store.assessmentGate().state === 'paused');
+        const task = await f.queues.queues.assessment.getJob('listing-1');
+        await until(async () => (await task.getState()) !== 'active');
+        const deferred = await f.queues.queues.assessment.getJob('listing-1');
+        assert.equal(deferred.attemptsMade, 0);
+        assert.equal(
+          f.store.stages(1).find((stage) => stage.stage === 'assessment').state,
+          'pending',
+        );
+      } finally {
+        await worker.close();
+      }
+    },
+  );
+
+  await t.test(
+    'a cooldown remains enforced across worker restart',
+    async (t) => {
+      const f = fixture(t);
+      f.store.saveResults([result(1)]);
+      f.store.saveListingText(1, 'Full description');
+      f.store.activateAssessment(1);
+      await f.queues.enqueue('assessment', 1);
+      const now = Date.now();
+      f.store.initializeAssessmentGate('chatgpt', now);
+      f.store.transitionAssessmentGate(
+        {
+          type: 'rate_limit',
+          now,
+          error: 'Rate limited',
+          classification: 'TRANSIENT',
+          retryAfterMs: 5000,
+        },
+        {
+          baseMs: 1,
+          maxDelayMs: 2000,
+          maxFailures: 2,
+          maxMs: 10_000,
+        },
+      );
+      let calls = 0;
+      const start = () =>
+        startAssessmentWorker(
+          f.store,
+          f.queues,
+          async () => ({ cv: 'cv', profile: 'profile' }),
+          async () => {
+            calls++;
+            return assessment;
+          },
+        );
+      let worker = await start();
+      try {
+        await worker.waitUntilReady();
+        await until(() => worker.isRateLimited(), 'worker rate limiter');
+        const closing = worker.close();
+        const closedPromptly = await Promise.race([
+          closing.then(() => true),
+          delay(1000).then(() => false),
+        ]);
+        assert.equal(
+          closedPromptly,
+          true,
+          'worker should stop during cooldown',
+        );
+        worker = await start();
+        await delay(100);
+        assert.equal(calls, 0);
+        assert.equal(f.store.assessmentGate().state, 'cooling_down');
+        await until(() => Boolean(f.store.getAssessment(1)));
+        assert.equal(f.store.assessmentGate().state, 'running');
+      } finally {
+        await worker.close();
+      }
+    },
+  );
 
   await t.test(
     'crawl delivery processes two listings concurrently and retains the rest',

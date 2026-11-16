@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { loadCandidateDocuments } from '../src/infra/candidate-documents.ts';
+import {
+  CandidateDocumentsError,
+  loadCandidateDocuments,
+} from '../src/infra/candidate-documents.ts';
 
 async function directory(t) {
   const root = await mkdtemp('/tmp/opencode/job-hunter-candidate-');
@@ -67,6 +70,7 @@ for (const [name, files, expected] of [
       files.map(([path, contents]) => writeFile(join(root, path), contents)),
     );
     await assert.rejects(loadCandidateDocuments(root), (error) => {
+      assert.ok(error instanceof CandidateDocumentsError);
       assert.match(error.message, expected);
       assert.doesNotMatch(error.message, /secret/);
       return true;

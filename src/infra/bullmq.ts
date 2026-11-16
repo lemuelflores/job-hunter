@@ -3,6 +3,7 @@ import { createNodeRedisClient, Queue, RedisConnection, Worker } from 'bullmq';
 import { createClient } from 'redis';
 import { STAGES, type Stage } from '../core/stages.ts';
 import type { GoogleAts } from '../entrypoints/compose.ts';
+import type { AssessmentRequestHooks } from '../workflow/assess-job.ts';
 import type { CrawlExtractors } from '../workflow/crawl.ts';
 import {
   type DiscoveryDeliveryResult,
@@ -10,6 +11,7 @@ import {
 } from '../workflow/discover.ts';
 import { enqueueMissingStages } from '../workflow/enqueue.ts';
 import { runStaleCheck } from '../workflow/stale-check.ts';
+import { AssessmentQueueGate } from './assessment-queue-gate.ts';
 import type { SqliteStore } from './sqlite.ts';
 import {
   deliveryEvent,
@@ -87,6 +89,12 @@ function reviewOutcome(before: string, after: string) {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isRateLimitDeferral(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message === Worker.RateLimitError().message
+  );
 }
 
 function listingIdentity(store: SqliteStore, id: number) {
@@ -205,6 +213,7 @@ export class DiscoveryQueue {
 }
 
 export class ReviewQueues {
+  private assessmentGate: AssessmentQueueGate;
   readonly queues: Record<Stage, Queue>;
   readonly stale: Queue;
   readonly url: string;
@@ -242,16 +251,22 @@ export class ReviewQueues {
         return [stage, queue];
       }),
     ) as Record<Stage, Queue>;
+    this.assessmentGate = new AssessmentQueueGate(this.queues.assessment);
   }
 
   async startWorker(
     store: SqliteStore,
     stage: Stage,
-    process: (id: number) => Promise<void>,
+    process: (
+      id: number,
+      hooks?: AssessmentRequestHooks,
+      signal?: AbortSignal,
+    ) => Promise<void>,
     signal?: AbortSignal,
   ) {
     const concurrency = stage === 'crawl' ? 2 : 1;
     await this.queues[stage].setGlobalConcurrency(concurrency);
+    if (stage === 'assessment') await this.assessmentGate.start(store);
     const worker = new Worker(
       stage,
       async (task) => {
@@ -270,7 +285,13 @@ export class ReviewQueues {
         try {
           if (!valid) throw new Error('Invalid listing ID');
           signal?.throwIfAborted();
-          await process(id);
+          if (stage === 'assessment')
+            await this.assessmentGate.run(
+              store,
+              (hooks, requestSignal) => process(id, hooks, requestSignal),
+              signal,
+            );
+          else await process(id);
           const after = stageState(store, id, stage);
           deliveryEvent({
             event: 'delivery_finished',
@@ -280,6 +301,7 @@ export class ReviewQueues {
             stage_state: after,
           });
         } catch (error) {
+          if (isRateLimitDeferral(error)) throw error;
           if (valid)
             store.failStage(
               id,
@@ -305,11 +327,16 @@ export class ReviewQueues {
         prefix: this.prefix,
         connection: { url: this.url },
         concurrency,
+        ...(stage === 'assessment'
+          ? { limiter: { max: 1_000_000_000, duration: 1 } }
+          : {}),
       },
     );
     worker.on('error', (error) =>
       console.error(`[worker] ${stage}: ${error.message}`),
     );
+    if (stage === 'assessment')
+      worker.on('closed', () => this.assessmentGate.stop());
     worker.on('failed', (task) => {
       if (task)
         void this.syncFailures(store, task.data.id).catch((failure) =>
@@ -319,6 +346,29 @@ export class ReviewQueues {
         );
     });
     return worker;
+  }
+
+  async resumeAssessment(store: SqliteStore) {
+    const before = store.assessmentGate();
+    const gate = await this.assessmentGate.resume(store);
+    try {
+      if (
+        gate.state === 'paused' &&
+        gate.resumeRequested &&
+        (await this.queues.assessment.getWaitingCount()) === 0
+      ) {
+        const pending = store
+          .unfinished()
+          .find((job) => store.needsStage(job.id, 'assessment'));
+        if (pending)
+          await this.scheduleListing(store, pending.id, 'assessment');
+      }
+    } catch (error) {
+      if (!before.resumeRequested && !before.probeToken)
+        store.cancelAssessmentResume();
+      throw error;
+    }
+    return gate;
   }
 
   async startStaleWorker(store: SqliteStore, extractors: CrawlExtractors) {
@@ -385,6 +435,11 @@ export class ReviewQueues {
     for (const { stage, generation } of store.stages(id)) {
       if (stage !== 'crawl' && stage !== 'assessment') continue;
       const task = await this.queues[stage].getJob(`listing-${id}`);
+      if (
+        stage === 'assessment' &&
+        task?.failedReason === Worker.RateLimitError().message
+      )
+        continue;
       if (task && (await task.getState()) === 'failed')
         store.failStage(
           id,

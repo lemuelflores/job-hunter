@@ -35,6 +35,10 @@ failure alerts.
 1. **Persistent alert banners:** Displayed above the inbox whenever `workers`, `scheduler` (when any discovery source is enabled), `redis` (checked via both heartbeats and the web process's direct bounded probe), or the live SSE connection is unavailable. Banners clear automatically on recovery.
 2. **Notification bell & toasts:** Search failures (`search_failed`) and scheduler enqueue failures (`scheduler_enqueue_failed`) appear in the header bell popover with an unread badge. Newly arriving failures while connected also trigger a brief bottom-right toast; historical unread notifications on initial page load do not replay toasts.
 3. Opening the bell marks the current notification snapshot read (`POST /api/inbox/notifications` with `action: 'read'`, bounded by max notification `id`). Clicking **Clear all** (`action: 'clear'`) deletes notifications up to the snapshot boundary so concurrently arriving notifications are not lost.
+4. A paused assessment gate shows the provider, actionable reason, known reset
+   time, and a **Resume** control. Resuming before the reset time explicitly
+   tests one queued listing early; the banner reports waiting or probing and
+   keeps a failed resume action retryable.
 
 ## Acceptance Criteria
 
