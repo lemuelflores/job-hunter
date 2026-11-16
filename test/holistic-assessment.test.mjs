@@ -38,7 +38,11 @@ test('a full assessment sends three separate data inputs through the provider re
   let sent;
   const send = createRequest({
     getCredentials: async () => ({ type: 'oauth', access: 'test' }),
-    fetch: async (_url, init) => {
+    fetch: async (url, init) => {
+      if (url.endsWith('/models'))
+        return Response.json({
+          models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
+        });
       sent = JSON.parse(init.body);
       return new Response(
         `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(report()) })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
@@ -112,10 +116,14 @@ test('rejects malformed model output without logging private inputs', async () =
 test('the composed provider exposes assessment through the injected transport', async () => {
   const provider = createChatgpt({
     getCredentials: async () => ({ type: 'oauth', access: 'test' }),
-    fetch: async () =>
-      new Response(
-        `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(report()) })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
-      ),
+    fetch: async (url) =>
+      url.endsWith('/models')
+        ? Response.json({
+            models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
+          })
+        : new Response(
+            `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(report()) })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
+          ),
   });
   assert.deepEqual(
     await provider.assess({ listingText: 'JD', cv: 'CV', profile: 'Profile' }),

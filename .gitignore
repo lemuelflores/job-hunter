@@ -9,6 +9,7 @@ test-results/
 /candidate-profile.md
 .env
 .auth.json
+.auth.json.host-id
 .auth.json.*.tmp
 .env.*
 !.env.example

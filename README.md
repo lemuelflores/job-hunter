@@ -32,6 +32,10 @@ a ChatGPT account for authentication. Discovery and assessments may incur costs.
    pnpm job-hunter auth
    ```
 
+   This command uses the `MODEL_PROVIDER` selected in `.env`. Existing ChatGPT
+   users must sign in again after upgrading from the older integration. Plan
+   usage requires an eligible account and consent.
+
 5. Start the application:
 
    ```sh

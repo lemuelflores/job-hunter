@@ -17,6 +17,13 @@ const credentials = async () => ({
   access: 'test-token',
   accountId: 'test-account',
 });
+const catalog = () =>
+  Response.json({
+    models: [
+      { slug: 'gpt-6-luna', visibility: 'list' },
+      { slug: 'gpt-6.1-sol', visibility: 'list' },
+    ],
+  });
 
 test('assessment uses injected credentials and decodes byte-split multilingual responses', async () => {
   const result = { ...assessment, summary: 'Worldwide — 日本 🌍' };
@@ -29,9 +36,10 @@ test('assessment uses injected credentials and decodes byte-split multilingual r
       return credentials();
     },
     fetch: async (url, init) => {
-      assert.equal(url, 'https://chatgpt.com/backend-api/codex/responses');
+      if (url.endsWith('/models')) return catalog();
+      assert.equal(url, 'https://api.openai.com/v1/responses');
       assert.equal(init.headers.Authorization, 'Bearer test-token');
-      assert.equal(init.headers['ChatGPT-Account-Id'], 'test-account');
+      assert.equal(init.headers['ChatGPT-Account-Id'], undefined);
       assert.equal(init.redirect, 'error');
       const body = JSON.parse(init.body);
       assert.equal(body.store, false);
@@ -83,7 +91,8 @@ test('assessment uses the default model and effort without browsing or scraping'
   const provider = createChatgpt({
     getCredentials: credentials,
     fetch: async (url, init) => {
-      assert.equal(url, 'https://chatgpt.com/backend-api/codex/responses');
+      if (url.endsWith('/models')) return catalog();
+      assert.equal(url, 'https://api.openai.com/v1/responses');
       const body = JSON.parse(init.body);
       assert.equal(body.model, 'gpt-6-luna');
       assert.deepEqual(body.reasoning, { effort: 'medium' });
@@ -111,7 +120,8 @@ test('model environment settings are normalized and invalid effort fails before 
   });
   const provider = createChatgpt({
     getCredentials: credentials,
-    fetch: async (_url, init) => {
+    fetch: async (url, init) => {
+      if (url.endsWith('/models')) return catalog();
       const body = JSON.parse(init.body);
       assert.equal(body.model, 'gpt-6.1-sol');
       assert.deepEqual(body.reasoning, { effort: 'high' });
@@ -148,7 +158,7 @@ test('transport rejects HTTP errors and incomplete or failed streams', async () 
     );
   for (const [response, error] of [
     [new Response('', { status: 401 }), AuthenticationError],
-    [new Response('', { status: 403 }), AuthenticationError],
+    [new Response('', { status: 403 }), /ChatGPT HTTP 403/],
     [new Response('', { status: 429 }), RateLimitError],
     [new Response('', { status: 500 }), /ChatGPT HTTP 500/],
     [new Response(null), /Empty ChatGPT response/],
@@ -163,7 +173,7 @@ test('transport rejects HTTP errors and incomplete or failed streams', async () 
     await assert.rejects(
       createRequest({
         getCredentials: credentials,
-        fetch: async () => response,
+        fetch: async (url) => (url.endsWith('/models') ? catalog() : response),
       })({}, 'instructions', 'listing text', 'test', {}),
       error,
     );

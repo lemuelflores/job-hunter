@@ -70,6 +70,10 @@ export function externalFixture(t, respond = () => undefined) {
   process.env.AUTOM_API_KEY = 'fixture-key';
   const http = async (endpoint, init) => {
     const url = new URL(endpoint);
+    if (url.href === 'https://api.openai.com/v1/models')
+      return Response.json({
+        models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
+      });
     const body = init?.body ? JSON.parse(init.body) : undefined;
     const request = { url, init, body };
     requests.push(request);
@@ -85,7 +89,8 @@ export function externalFixture(t, respond = () => undefined) {
           content: `<p>Listing ${id}: US Laravel role</p>`,
         });
       }
-      case 'chatgpt.com':
+      case 'api.openai.com':
+        assert.equal(url.pathname, '/v1/responses');
         assert.equal(body.text.format.name, 'job_assessment_v1');
         return stream(assessment);
       default:
@@ -94,7 +99,7 @@ export function externalFixture(t, respond = () => undefined) {
     }
   };
   t.mock.method(globalThis, 'fetch', http);
-  const llm = createChatgpt({
+  const provider = createChatgpt({
     getCredentials: async () => ({
       access: 'fixture-token',
       refresh: 'fixture-refresh',
@@ -102,6 +107,11 @@ export function externalFixture(t, respond = () => undefined) {
     }),
     fetch: http,
   });
+  const llm = {
+    ...provider,
+    assess: (input) =>
+      provider.assess({ ...input, model: 'gpt-6-luna', effort: 'medium' }),
+  };
   t.after(() => {
     if (key === undefined) delete process.env.AUTOM_API_KEY;
     else process.env.AUTOM_API_KEY = key;

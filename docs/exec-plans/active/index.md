@@ -11,7 +11,7 @@ work from the repository alone.
 
 ## Current Active Plans
 
-None currently active.
+- [`2026-11-15-official-chatgpt-plan-provider.md`](2026-11-15-official-chatgpt-plan-provider.md): ChatGPT plan provider migration (live refresh and returning sign-in pending).
 
 ## Notes
 

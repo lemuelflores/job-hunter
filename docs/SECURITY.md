@@ -14,11 +14,13 @@ Firecrawl ports to untrusted networks or the public internet.
 - **Approved secret and private-data locations (all gitignored):**
   - `.env`: API keys and runtime configuration (`AUTOM_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `FIRECRAWL_API_KEY`, `REDIS_URL`), loaded via `src/infra/config.ts`. Use `.env.example` for safe placeholder defaults.
   - `.auth.json`: ChatGPT OAuth session/refresh tokens, managed by `src/integrations/llm/chatgpt/auth.ts` via `pnpm job-hunter auth`.
+  - `.auth.json.host-id`: stable local ChatGPT registration host identifier; keep it with the credentials across restarts.
   - `cv.md` and `candidate-profile.md`: Private candidate experience and preferences, read on demand by workers via `src/infra/candidate-documents.ts`.
   - `jobs.sqlite`: Authoritative local SQLite database containing discovered listings, extracted text, and assessments.
 - **Browser boundary redaction:**
   - The browser must never receive `cv.md`, `candidate-profile.md`, `.auth.json`, environment variables, raw `listing_text`, or raw upstream error stacks.
   - All HTTP snapshot and SSE stream payloads must pass through `src/app/review-data.ts` and `src/app/operational-contract.ts`.
+- **ChatGPT sign-in:** Verify identity-token signatures and claims against OpenAI's published keys before saving credentials. Keep tokens out of logs, and never print an authorization URL containing an ID token.
 
 ## Untrusted Input
 

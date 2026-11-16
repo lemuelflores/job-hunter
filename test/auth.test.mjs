@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   authenticate,
   getCredentials,
@@ -31,9 +32,49 @@ const tokenResponse = () => ({
   access_token: 'access',
   refresh_token: 'refresh',
   expires_in: 3600,
+  token_type: 'Bearer',
+  scope: 'chatgpt.tokens.use.direct',
   id_token: jwt({
     'https://api.openai.com/auth': { chatgpt_account_id: 'account' },
   }),
+});
+const { privateKey, publicKey } = await generateKeyPair('RS256');
+const signingKey = {
+  ...(await exportJWK(publicKey)),
+  kid: 'test',
+  alg: 'RS256',
+  use: 'sig',
+};
+async function planToken(nonce, subject = 'account') {
+  const id_token = await new SignJWT({ nonce })
+    .setProtectedHeader({ alg: 'RS256', kid: 'test' })
+    .setIssuer('https://auth.openai.com')
+    .setAudience('issued-client')
+    .setSubject(subject)
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(privateKey);
+  return {
+    access_token: 'access',
+    refresh_token: 'refresh',
+    expires_in: 3600,
+    id_token,
+    token_type: 'Bearer',
+    scope: 'openid offline_access resource.invoke chatgpt.tokens.use.direct',
+  };
+}
+const planCredentials = (fields = {}) => ({
+  type: 'chatgpt-plan',
+  version: 1,
+  access: 'old',
+  refresh: 'old-refresh',
+  expires: 1,
+  clientId: 'issued-client',
+  hostId: 'host',
+  subject: 'account',
+  idToken: 'identity',
+  scopes: ['chatgpt.tokens.use.direct'],
+  ...fields,
 });
 
 // Shared Arrange: isolate credential files and remove them after each test.
@@ -61,6 +102,7 @@ async function startLogin(t, options, login = authenticate) {
   const callback = new URL(url.searchParams.get('redirect_uri'));
   callback.searchParams.set('state', url.searchParams.get('state'));
   callback.searchParams.set('code', 'authorization-code');
+  callback.searchParams.set('client_id', 'issued-client');
   return { url, callback, completed, controller };
 }
 
@@ -85,11 +127,18 @@ test('default login and reviews share app-root .auth.json', async (t) => {
   );
   const provider = await import(pathToFileURL(join(directory, 'auth.ts')).href);
   // Act: sign in through the copied provider's default credential location.
+  let authorize;
   const login = await startLogin(
     t,
-    { fetch: async () => Response.json(tokenResponse()) },
+    {
+      fetch: async (url) =>
+        url.endsWith('/jwks.json')
+          ? Response.json({ keys: [signingKey] })
+          : Response.json(await planToken(authorize.searchParams.get('nonce'))),
+    },
     provider.authenticate,
   );
+  authorize = login.url;
   // Act / Assert: complete the callback successfully.
   assert.equal((await fetch(login.callback)).status, 200);
   await login.completed;
@@ -110,19 +159,18 @@ test('browser callback exchanges PKCE code and atomically saves private reusable
   const provider = createChatgpt({
     authPath,
     fetch: async (url, init) => {
+      if (url.endsWith('/jwks.json'))
+        return Response.json({ keys: [signingKey] });
       calls++;
       // Assert: the exchange matches the authorization URL and verifies the PKCE challenge.
-      assert.equal(url, 'https://auth.openai.com/oauth/token');
+      assert.equal(url, 'https://auth.openai.com/api/accounts/oauth/token');
       assert.equal(init.redirect, 'error');
       assert.equal(
         init.headers['Content-Type'],
         'application/x-www-form-urlencoded',
       );
       const body = new URLSearchParams(init.body);
-      assert.equal(
-        body.get('client_id'),
-        authorize.searchParams.get('client_id'),
-      );
+      assert.equal(body.get('client_id'), 'issued-client');
       assert.equal(body.get('code'), 'authorization-code');
       assert.equal(body.get('grant_type'), 'authorization_code');
       assert.equal(
@@ -135,7 +183,9 @@ test('browser callback exchanges PKCE code and atomically saves private reusable
           .digest('base64url'),
         authorize.searchParams.get('code_challenge'),
       );
-      return Response.json(tokenResponse());
+      return Response.json(
+        await planToken(authorize.searchParams.get('nonce')),
+      );
     },
   });
   const login = await startLogin(t, {}, provider.authenticate);
@@ -161,7 +211,10 @@ test('browser callback exchanges PKCE code and atomically saves private reusable
   );
   assert.equal((await stat(authPath)).mode & 0o777, 0o600);
   assert.equal((await stat(join(root, 'credentials'))).mode & 0o777, 0o700);
-  assert.deepEqual(await readdir(join(root, 'credentials')), ['auth.json']);
+  assert.deepEqual((await readdir(join(root, 'credentials'))).sort(), [
+    'auth.json',
+    'auth.json.host-id',
+  ]);
   // Act: reload the saved credentials without allowing a refresh request.
   const credentials = await getCredentials({
     authPath,
@@ -169,9 +222,10 @@ test('browser callback exchanges PKCE code and atomically saves private reusable
   });
   // Assert: all reusable token fields and the expiry survive persistence.
   assert.equal(credentials.access, 'access');
-  assert.equal(credentials.refresh, 'refresh');
-  assert.equal(credentials.accountId, 'account');
-  assert.ok(credentials.expires > Date.now() + 3500_000);
+  const persisted = JSON.parse(await readFile(authPath, 'utf8')).openai;
+  assert.equal(persisted.refresh, 'refresh');
+  assert.equal(persisted.subject, 'account');
+  assert.ok(persisted.expires > Date.now() + 3500_000);
 });
 
 test('wrong state, unknown routes and duplicate callbacks cannot exchange tokens', async (t) => {
@@ -185,15 +239,21 @@ test('wrong state, unknown routes and duplicate callbacks cannot exchange tokens
     release = resolve;
   });
   let calls = 0;
+  let authorize;
   const login = await startLogin(t, {
     authPath,
-    fetch: async () => {
+    fetch: async (url) => {
+      if (url.endsWith('/jwks.json'))
+        return Response.json({ keys: [signingKey] });
       calls++;
       requested();
       await gate;
-      return Response.json(tokenResponse());
+      return Response.json(
+        await planToken(authorize.searchParams.get('nonce')),
+      );
     },
   });
+  authorize = login.url;
   // Arrange: create a callback with an invalid state.
   const wrong = new URL(login.callback);
   wrong.searchParams.set('state', 'wrong');
@@ -212,6 +272,63 @@ test('wrong state, unknown routes and duplicate callbacks cannot exchange tokens
   assert.equal((await success).status, 200);
   await login.completed;
   assert.equal(calls, 1);
+});
+
+test('returning login reuses its registration and host without printing an identity-token hint', async (t) => {
+  const { root } = await setup(t);
+  const authPath = join(root, 'auth.json');
+  await writeFile(authPath, JSON.stringify({ openai: planCredentials() }));
+  let authorize;
+  const login = await startLogin(t, {
+    authPath,
+    fetch: async (url, init) => {
+      if (url.endsWith('/jwks.json'))
+        return Response.json({ keys: [signingKey] });
+      assert.equal(
+        new URLSearchParams(init.body).get('client_id'),
+        'issued-client',
+      );
+      return Response.json(
+        await planToken(authorize.searchParams.get('nonce')),
+      );
+    },
+  });
+  authorize = login.url;
+  assert.equal(authorize.searchParams.get('client_id'), 'issued-client');
+  assert.equal(authorize.searchParams.get('ext_agent_host_id'), 'host');
+  assert.equal(authorize.searchParams.get('id_token_hint'), null);
+  assert.equal(authorize.searchParams.get('agent_name_hint'), null);
+  login.callback.searchParams.delete('client_id');
+  assert.equal((await fetch(login.callback)).status, 200);
+  await login.completed;
+  assert.equal(
+    JSON.parse(await readFile(authPath, 'utf8')).openai.subject,
+    'account',
+  );
+});
+
+test('returning login preserves the saved session when the account differs', async (t) => {
+  const { root } = await setup(t);
+  const authPath = join(root, 'auth.json');
+  const original = JSON.stringify({ openai: planCredentials() });
+  await writeFile(authPath, original);
+  let authorize;
+  const login = await startLogin(t, {
+    authPath,
+    fetch: async (url) =>
+      url.endsWith('/jwks.json')
+        ? Response.json({ keys: [signingKey] })
+        : Response.json(
+            await planToken(
+              authorize.searchParams.get('nonce'),
+              'other-account',
+            ),
+          ),
+  });
+  authorize = login.url;
+  assert.equal((await fetch(login.callback)).status, 500);
+  await assert.rejects(login.completed, /does not match/);
+  assert.equal(await readFile(authPath, 'utf8'), original);
 });
 
 test('OAuth denial, missing code, token rejection and malformed responses never save credentials', async (t) => {
@@ -305,13 +422,7 @@ test('refresh persists rotated tokens while preserving unrelated credentials and
     authPath,
     JSON.stringify({
       another: { key: 'preserve' },
-      openai: {
-        type: 'oauth',
-        access: 'old',
-        refresh: 'old-refresh',
-        expires: 1,
-        accountId: 'account',
-      },
+      openai: planCredentials(),
     }),
   );
   let calls = 0;
@@ -320,15 +431,19 @@ test('refresh persists rotated tokens while preserving unrelated credentials and
     fetch: async (url, init) => {
       calls++;
       // Assert: refresh sends the saved refresh token to the OAuth endpoint.
-      assert.equal(url, 'https://auth.openai.com/oauth/token');
+      assert.equal(url, 'https://auth.openai.com/api/accounts/oauth/token');
       assert.deepEqual(Object.fromEntries(new URLSearchParams(init.body)), {
-        client_id: 'app_EMoamEEZ73f0CkXaXp7hrann',
+        client_id: 'issued-client',
         grant_type: 'refresh_token',
         refresh_token: 'old-refresh',
+        resource: 'https://api.openai.com/v1',
       });
       return Response.json({
-        access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+        access_token: 'new-access',
         refresh_token: 'rotated',
+        expires_in: 3600,
+        scope: 'chatgpt.tokens.use.direct',
+        token_type: 'Bearer',
       });
     },
   };
@@ -340,11 +455,11 @@ test('refresh persists rotated tokens while preserving unrelated credentials and
   // Assert: one exchange serves both callers and preserves unrelated saved data.
   assert.deepEqual(concurrent, refreshed);
   assert.equal(calls, 1);
-  assert.equal(refreshed.refresh, 'rotated');
-  assert.equal(refreshed.accountId, 'account');
+  assert.equal(refreshed.access, 'new-access');
   const saved = JSON.parse(await readFile(authPath, 'utf8'));
   assert.deepEqual(saved.another, { key: 'preserve' });
-  assert.deepEqual(saved.openai, refreshed);
+  assert.equal(saved.openai.refresh, 'rotated');
+  assert.equal(saved.openai.subject, 'account');
   assert.equal((await stat(authPath)).mode & 0o777, 0o600);
   // Act / Assert: a subsequent read reuses the refreshed token without network access.
   await getCredentials({
@@ -358,7 +473,7 @@ test('failed refresh preserves old credentials and redacts provider response', a
   const { root } = await setup(t);
   const authPath = join(root, 'auth.json');
   const original = JSON.stringify({
-    openai: { type: 'oauth', access: 'old', refresh: 'refresh', expires: 1 },
+    openai: planCredentials(),
   });
   await writeFile(authPath, original);
   // Act / Assert: a rejected refresh gives an actionable error without leaking the response.
@@ -382,7 +497,7 @@ test('malformed token responses and claims never overwrite saved credentials', a
   const { root } = await setup(t);
   const authPath = join(root, 'auth.json');
   const original = JSON.stringify({
-    openai: { type: 'oauth', access: 'old', refresh: 'refresh', expires: 1 },
+    openai: planCredentials(),
   });
   await writeFile(authPath, original);
   for (const value of [
@@ -397,24 +512,12 @@ test('malformed token responses and claims never overwrite saved credentials', a
     {
       access_token: jwt({ exp: String(Math.floor(Date.now() / 1000) + 3600) }),
     },
-    { ...tokenResponse(), id_token: jwt(null) },
-    { ...tokenResponse(), id_token: jwt([]) },
-    {
-      ...tokenResponse(),
-      id_token: jwt({ 'https://api.openai.com/auth': [] }),
-    },
-    {
-      ...tokenResponse(),
-      id_token: jwt({
-        'https://api.openai.com/auth': { chatgpt_account_id: 42 },
-      }),
-    },
+    { ...tokenResponse(), scope: 'openid', token_type: 'Bearer' },
   ]) {
     await assert.rejects(
       getCredentials({ authPath, fetch: async () => Response.json(value) }),
       {
         constructor: AuthenticationError,
-        message: 'Invalid ChatGPT token response',
       },
       JSON.stringify(value),
     );
@@ -422,33 +525,32 @@ test('malformed token responses and claims never overwrite saved credentials', a
   }
 });
 
-test('refresh accepts opaque fields and reuses the previous refresh token', async (t) => {
+test('refresh accepts opaque fields and saves a replacement refresh token', async (t) => {
   const { root } = await setup(t);
   const authPath = join(root, 'auth.json');
   await writeFile(
     authPath,
     JSON.stringify({
-      openai: { type: 'oauth', access: 'old', refresh: 'refresh', expires: 1 },
+      openai: planCredentials(),
     }),
   );
   const credentials = await getCredentials({
     authPath,
     fetch: async () =>
       Response.json({
-        access_token: jwt({
-          exp: Math.floor(Date.now() / 1000) + 3600,
-          'https://api.openai.com/auth': {
-            chatgpt_account_id: 'account',
-            extra: true,
-          },
-          extra: true,
-        }),
+        access_token: 'opaque-access-token',
+        refresh_token: 'replacement',
+        expires_in: 3600,
+        scope: 'chatgpt.tokens.use.direct',
+        token_type: 'Bearer',
         extra: true,
       }),
   });
-  assert.equal(credentials.refresh, 'refresh');
-  assert.equal(credentials.accountId, 'account');
-  assert.ok(credentials.expires > Date.now());
+  assert.equal(credentials.access, 'opaque-access-token');
+  assert.equal(
+    JSON.parse(await readFile(authPath, 'utf8')).openai.refresh,
+    'replacement',
+  );
 });
 
 test('model transport uses the access token returned by a real credential refresh', async (t) => {
@@ -457,7 +559,7 @@ test('model transport uses the access token returned by a real credential refres
   await writeFile(
     authPath,
     JSON.stringify({
-      openai: { type: 'oauth', access: 'old', refresh: 'refresh', expires: 1 },
+      openai: planCredentials(),
     }),
   );
   const calls = [];
@@ -465,11 +567,17 @@ test('model transport uses the access token returned by a real credential refres
     authPath,
     fetch: async (url, init) => {
       calls.push(url);
-      if (url === 'https://auth.openai.com/oauth/token')
+      if (url === 'https://auth.openai.com/api/accounts/oauth/token')
         return Response.json({
           access_token: 'new',
           refresh_token: 'rotated',
           expires_in: 3600,
+          token_type: 'Bearer',
+          scope: 'chatgpt.tokens.use.direct',
+        });
+      if (url === 'https://api.openai.com/v1/models')
+        return Response.json({
+          models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
         });
       assert.equal(init.headers.Authorization, 'Bearer new');
       return new Response(
@@ -482,8 +590,9 @@ test('model transport uses the access token returned by a real credential refres
     'ok',
   );
   assert.deepEqual(calls, [
-    'https://auth.openai.com/oauth/token',
-    'https://chatgpt.com/backend-api/codex/responses',
+    'https://auth.openai.com/api/accounts/oauth/token',
+    'https://api.openai.com/v1/models',
+    'https://api.openai.com/v1/responses',
   ]);
 });
 
@@ -501,7 +610,7 @@ test('expired credentials without a refresh token fail before network access', a
       authPath,
       fetch: async () => assert.fail('network'),
     }),
-    /expired/,
+    /job-hunter auth/,
   );
 });
 

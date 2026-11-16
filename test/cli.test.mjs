@@ -251,7 +251,7 @@ test('CLI auth routes through the provider and removes signal listeners on succe
     output.mock.calls.map((call) => call.arguments[0]),
     [
       'Open this URL in your browser to sign in:\nhttps://auth.example/authorize',
-      'Signed in with ChatGPT.',
+      'Provider authentication complete.',
     ],
   );
   assert.deepEqual(
@@ -269,4 +269,18 @@ test('CLI auth routes through the provider and removes signal listeners on succe
     before,
   );
   assert.equal(await main(['auth', '--limit', '1'], dependencies), 1);
+});
+
+test('CLI auth does not claim ChatGPT sign-in for an API-key provider', async (t) => {
+  const output = t.mock.method(console, 'log', () => {});
+  const dependencies = { createLlm: () => ({ authenticate: async () => {} }) };
+  assert.equal(await main(['auth'], dependencies), 0);
+  assert.doesNotMatch(
+    output.mock.calls.map((call) => call.arguments[0]).join('\n'),
+    /ChatGPT/,
+  );
+  assert.match(
+    output.mock.calls.map((call) => call.arguments[0]).join('\n'),
+    /authentication.*complete/i,
+  );
 });

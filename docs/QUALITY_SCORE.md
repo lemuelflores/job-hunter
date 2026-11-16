@@ -26,7 +26,7 @@ time across product domains and architectural layers.
 | Layer | Grade | Boundary Enforcement | Agent Legibility | Key Gaps | Last Updated |
 | --- | --- | --- | --- | --- | --- |
 | `src/core/` (Domain types & schemas) | `A` | Zero outer-layer imports; strict Valibot schemas | High | Legacy `location` and `stack` stage literals retained in `StoredStage` for SQLite migration compatibility | 2026-11-13 |
-| `src/integrations/` (ATS, Search, LLM, Firecrawl) | `A` | Imports only `src/core/` and integration utilities; no workflow/storage imports | High | Upstream undocumented ATS/ChatGPT contracts require adapter-level maintenance | 2026-11-13 |
+| `src/integrations/` (ATS, Search, LLM, Firecrawl) | `A` | Imports only `src/core/` and integration utilities; no workflow/storage imports | High | Upstream ATS contracts require adapter maintenance; the ChatGPT plan migration still needs live acceptance | 2026-11-16 |
 | `src/workflow/` (Application operations) | `A` | Dependency-injected capabilities + `SqliteStore`; no BullMQ or provider imports | High | Post-commit `enqueue()` is non-transactional with SQLite (`TD-001`) | 2026-11-13 |
 | `src/infra/` (SQLite, BullMQ, Config, Docs) | `A` | Centralizes SQLite transactions, migrations, revisions, and BullMQ lifecycle | High | `src/infra/sqlite.ts` is large (~1,280 lines) and must update revision tables on every inbox-visible write | 2026-11-13 |
 | `src/entrypoints/` (CLI, Scheduler, Workers, Compose) | `A` | Thin wiring layer around `compose.ts` and `citty` CLI definitions | High | OAuth token refresh coordination is process-local | 2026-11-13 |

@@ -508,7 +508,8 @@ for (const viaAts of [true, false]) {
       assert.equal(f.requests[2].url.pathname, '/v2/scrape');
     }
     const assessments = f.requests.filter(
-      ({ url }) => url.hostname === 'chatgpt.com',
+      ({ url }) =>
+        url.hostname === 'api.openai.com' && url.pathname === '/v1/responses',
     );
     assert.equal(assessments.length, 1);
     assert.deepEqual(JSON.parse(assessments[0].body.input[0].content[0].text), {

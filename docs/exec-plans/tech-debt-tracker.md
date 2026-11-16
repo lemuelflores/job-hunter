@@ -61,7 +61,8 @@ items are not commitments to implement them without evidence or user approval.
   during an LLM quota window (HTTP 429) or after OAuth credentials expire (HTTP
   401/403).
 - **Scenario:** LLM providers (`src/integrations/llm/{chatgpt,gemini,groq}/request.ts`)
-  throw `RateLimitError` on HTTP 429 and `AuthenticationError` on HTTP 401/403.
+  throw `RateLimitError` on HTTP 429. Authentication and policy errors vary by
+  provider; ChatGPT also reports documented plan-usage limit errors in streams.
   Unlike `stale-check` (which persists provider cooldowns in
   `stale_provider_backoff`), the `assessment` worker has no provider-level
   cooldown, `Retry-After` parsing, or pause-on-auth-error, and retries

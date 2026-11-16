@@ -90,7 +90,7 @@ async function authenticate(llm: LlmProvider) {
       onAuthorize: (url) =>
         console.log(`Open this URL in your browser to sign in:\n${url}`),
     });
-    console.log('Signed in with ChatGPT.');
+    console.log('Provider authentication complete.');
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);

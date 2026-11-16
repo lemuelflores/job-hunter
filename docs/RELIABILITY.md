@@ -76,6 +76,14 @@ restartable.
 
 ## Reliability Rules
 
+- **ChatGPT migration:** Stop assessment workers before the first sign-in after
+  upgrading, run `pnpm job-hunter auth`, and select an account-available model
+  in `.env` before restarting workers. Legacy Codex credentials cannot be
+  reused. Failed assessments are retried only through the existing explicit
+  retry commands. Review limits at <https://chatgpt.com/settings/usage>.
+- **OAuth refresh:** Refreshes are serialized within a process, not between
+  processes. Avoid running sign-in concurrently with assessment workers. In the
+  unlikely event simultaneous refreshes invalidate a session, sign in again.
 - **No feature is complete if the system cannot restart cleanly afterward:** Workers and scheduler must drain active jobs on `SIGINT`/`SIGTERM` and stop heartbeats cleanly.
 - **Checkpoints must be idempotent across crashes and redeliveries:** Saving extracted text or an assessment and marking its stage `complete` must happen in one SQLite transaction. If a worker crashes after committing to SQLite but before enqueueing the next stage, `pnpm job-hunter repair` restores missing queue tasks without resetting exhausted stages.
 - **Reporting must never break business work:** Heartbeat or notification persistence errors must be caught and logged without turning a successful discovery or scheduled tick into a failure.

@@ -91,10 +91,14 @@ test('invalid provider output does not commit a partial assessment and can be re
   const store = fixture(t);
   const provider = createChatgpt({
     getCredentials: async () => ({ type: 'oauth', access: 'test' }),
-    fetch: async () =>
-      new Response(
-        `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{ invalid' })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
-      ),
+    fetch: async (url) =>
+      url.endsWith('/models')
+        ? Response.json({
+            models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
+          })
+        : new Response(
+            `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{ invalid' })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,
+          ),
   });
   const documents = async () => ({
     cv: 'Private CV',
@@ -159,7 +163,11 @@ test('the real provider request and validator persist a full assessment', async 
   let request;
   const provider = createChatgpt({
     getCredentials: async () => ({ type: 'oauth', access: 'test' }),
-    fetch: async (_url, init) => {
+    fetch: async (url, init) => {
+      if (url.endsWith('/models'))
+        return Response.json({
+          models: [{ slug: 'gpt-6-luna', visibility: 'list' }],
+        });
       request = JSON.parse(init.body);
       return new Response(
         `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(report()) })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`,

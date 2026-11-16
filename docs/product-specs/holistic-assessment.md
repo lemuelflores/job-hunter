@@ -12,6 +12,9 @@ a structured report that supports fast, high-confidence triage.
 - `assessment` stage is `'pending'`.
 - Private `cv.md` and `candidate-profile.md` exist in the repository root.
 - Configured `MODEL_PROVIDER` (`chatgpt`, `gemini`, or `groq`) has valid credentials.
+- For `chatgpt`, the user has authorized ChatGPT plan use and `MODEL_NAME` is
+  available to that account. The provider uses OpenAI's public Responses API;
+  legacy Codex credentials require a fresh sign-in.
 
 ## User & System Flows
 

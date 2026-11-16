@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import {
   AuthenticationError,
   type ModelOptions,
@@ -39,53 +40,104 @@ export function createRequest({
       fetch: fetchRequest,
     });
     const timeout = AbortSignal.timeout(120_000);
-    // shortcut: subscription backend is undocumented; recheck the contract if requests stop working.
-    const response = await fetchRequest(
-      'https://chatgpt.com/backend-api/codex/responses',
-      {
-        method: 'POST',
-        redirect: 'error',
-        signal: options.signal
-          ? AbortSignal.any([options.signal, timeout])
-          : timeout,
-        headers: {
-          Authorization: `Bearer ${auth.access}`,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...(auth.accountId ? { 'ChatGPT-Account-Id': auth.accountId } : {}),
-        },
-        body: JSON.stringify({
-          model: (options.model ?? process.env.MODEL_NAME ?? 'gpt-6-luna')
-            .replace(/^openai\//, '')
-            .split('#')[0],
-          reasoning: { effort },
-          instructions,
-          input: [
-            {
-              role: 'user',
-              content: [{ type: 'input_text', text: input }],
-            },
-          ],
-          store: false,
-          stream: true,
-          text: {
-            format: { type: 'json_schema', name, strict: true, schema },
-          },
-        }),
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, timeout])
+      : timeout;
+    const model = (options.model ?? process.env.MODEL_NAME ?? 'gpt-6-luna')
+      .replace(/^openai\//, '')
+      .split('#')[0]
+      .trim();
+    await validateModel(model, auth.access, signal, fetchRequest);
+    const response = await fetchRequest('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: {
+        Authorization: `Bearer ${auth.access}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
       },
-    );
-    if ([401, 403].includes(response.status))
-      throw new AuthenticationError(
-        `ChatGPT HTTP ${response.status}; run job-hunter auth to sign in again`,
-      );
-    if (response.status === 429)
-      throw new RateLimitError('ChatGPT HTTP 429; quota/rate limit reached');
-    if (!response.ok) throw new Error(`ChatGPT HTTP ${response.status}`);
+      body: JSON.stringify({
+        model,
+        reasoning: { effort },
+        instructions,
+        input: [
+          {
+            role: 'user',
+            content: [{ type: 'input_text', text: input }],
+          },
+        ],
+        store: false,
+        stream: true,
+        text: {
+          format: { type: 'json_schema', name, strict: true, schema },
+        },
+      }),
+    });
+    if (!response.ok) await rejectHttpError(response);
     return readResponse(response);
   };
 }
 
 export const request = createRequest();
+
+async function rejectHttpError(response: Response): Promise<never> {
+  const parsed = v.safeParse(
+    v.object({ error: v.optional(v.object({ code: v.optional(v.string()) })) }),
+    await response.json().catch(() => null),
+  );
+  const code = parsed.success ? parsed.output.error?.code : undefined;
+  const safeCode = code && /^[a-z0-9_]{1,100}$/.test(code) ? `; ${code}` : '';
+  const requestId = response.headers.get('x-request-id');
+  const safeId =
+    requestId && /^[A-Za-z0-9_-]{1,100}$/.test(requestId)
+      ? `; request ${requestId}`
+      : '';
+  const message = `ChatGPT HTTP ${response.status}${safeCode}${safeId}`;
+  if (response.status === 401) throw new AuthenticationError(message);
+  if (response.status === 429) throw new RateLimitError(message);
+  throw new Error(message);
+}
+
+async function validateModel(
+  model: string,
+  access: string,
+  signal: AbortSignal,
+  fetchRequest: typeof fetch,
+): Promise<void> {
+  if (!model) throw new Error('Invalid MODEL_NAME');
+  const catalog = await fetchRequest('https://api.openai.com/v1/models', {
+    redirect: 'error',
+    signal,
+    headers: { Authorization: `Bearer ${access}` },
+  });
+  if (!catalog.ok)
+    throw new Error(`ChatGPT model catalog HTTP ${catalog.status}`);
+  const parsed = v.safeParse(
+    v.object({
+      models: v.array(v.object({ slug: v.string(), visibility: v.string() })),
+    }),
+    await catalog.json(),
+  );
+  if (!parsed.success) throw new Error('Invalid ChatGPT model catalog');
+  const models = parsed.output.models
+    .filter((item) => item.visibility === 'list')
+    .map((item) => item.slug);
+  if (!models.includes(model))
+    throw new Error(
+      `ChatGPT model ${model} unavailable; available models: ${models.join(', ')}`,
+    );
+}
+
+function rejectStreamError(type: string, code: unknown): never {
+  const safeCode =
+    typeof code === 'string' && /^[a-z0-9_]{1,100}$/.test(code)
+      ? `: ${code}`
+      : '';
+  if (code === 'subscription_sharing_usage_limit_exceeded')
+    throw new RateLimitError(`ChatGPT ${type}${safeCode}`);
+  throw new Error(`ChatGPT ${type}${safeCode}`);
+}
 
 async function readResponse(response: Response): Promise<string> {
   if (!response.body) throw new Error('Empty ChatGPT response');
@@ -98,12 +150,15 @@ async function readResponse(response: Response): Promise<string> {
     if (!data || data === '[DONE]') return;
     const event = JSON.parse(data);
     if (
-      event.type === 'error' ||
-      event.type === 'response.failed' ||
-      event.type === 'response.incomplete'
+      ['error', 'response.failed', 'response.incomplete'].includes(event.type)
     ) {
-      throw new Error(`ChatGPT ${event.type}`);
+      rejectStreamError(event.type, event.response?.error?.code ?? event.code);
     }
+    if (
+      event.type === 'response.refusal.delta' ||
+      event.type === 'response.refusal.done'
+    )
+      throw new Error('ChatGPT refused the request');
     if (event.type === 'response.output_text.delta') text += event.delta;
     if (event.type === 'response.completed') completed = true;
   };
@@ -123,5 +178,6 @@ async function readResponse(response: Response): Promise<string> {
   }
   consume(buffer);
   if (!completed) throw new Error('ChatGPT did not complete response');
+  if (!text.trim()) throw new Error('Empty ChatGPT response');
   return text;
 }
