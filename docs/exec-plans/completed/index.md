@@ -6,6 +6,7 @@ help later agent runs understand why the code looks the way it does.
 
 ## Completed Execution Plans
 
+- [`2026-11-18-arc-extraction.md`](2026-11-18-arc-extraction.md) (2026-11-18): Arc public job-post extraction and identity validation.
 - [`2026-11-14-llm-rate-limit-and-auth-gate.md`](2026-11-14-llm-rate-limit-and-auth-gate.md) (2026-11-16): Provider-aware assessment cooldown, pause, and fenced manual recovery (`TD-002`).
 - [`2026-11-13-google-discovery-queue-concurrency.md`](2026-11-13-google-discovery-queue-concurrency.md) (2026-11-13): Consolidated the 13 per-ATS Google discovery queues into a single shared `google` BullMQ queue (`concurrency: 5`, `setGlobalConcurrency(5)`) with per-ATS job payloads (`{ ats }`) and deduplication (`{ id: ats }`) so scheduled fan-out respects Autom.dev's 5 req/sec rate limit while keeping queued ATS jobs in `waiting` state.
 - [`2026-11-13-inbox-report-and-triage-ux.md`](2026-11-13-inbox-report-and-triage-ux.md) (2026-11-13): Two-zone asymmetric evaluation report brief (`.report__brief-grid` and `.report__vitals`, omitting empty alert/point sections), consolidated header summary pill below the role title, persistent right-pane selection across review-status transitions with one-click status switching, `explicit_gap` danger badge mapping, and distinct empty-bucket vs. zero-match filter copy.

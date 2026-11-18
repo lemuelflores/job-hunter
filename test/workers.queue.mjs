@@ -1426,6 +1426,7 @@ test('queue dispatch, recovery and process lifecycle', {
         const tasks = await Promise.all(
           GOOGLE_ATS.map((ats) => f.google.enqueue(ats)),
         );
+        const ashbyTask = tasks[GOOGLE_ATS.indexOf('ashby')];
         await until(() => ashbyStarted && Boolean(f.store.getAssessment(1)));
         await until(
           () =>
@@ -1436,10 +1437,10 @@ test('queue dispatch, recovery and process lifecycle', {
             ).length ===
             GOOGLE_ATS.length - 1,
         );
-        assert.equal(await tasks[0].getState(), 'active');
+        assert.equal(await ashbyTask.getState(), 'active');
         assert.ok(f.store.stages(1).every(({ state }) => state === 'complete'));
         gate.resolve();
-        await until(async () => (await tasks[0].getState()) === 'failed');
+        await until(async () => (await ashbyTask.getState()) === 'failed');
         const failed = f.output.find(
           (event) =>
             event.worker === 'ashby' && event.event === 'delivery_finished',

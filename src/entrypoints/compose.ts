@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { loadProfile, ROOT } from '../infra/config.ts';
+import { arc } from '../integrations/ats/arc.ts';
 import { ashby } from '../integrations/ats/ashby.ts';
 import { bamboohr } from '../integrations/ats/bamboohr.ts';
 import { breezyhr } from '../integrations/ats/breezyhr.ts';
@@ -101,6 +102,7 @@ export function createFreehireSearch(
 }
 
 export const ATS_DEFINITIONS = [
+  arc,
   ashby,
   greenhouse,
   lever,

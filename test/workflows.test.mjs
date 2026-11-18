@@ -53,6 +53,8 @@ const documents = async () => ({
 
 test('ATS searches each keep a 100-result budget, reject sibling URLs and save executed queries', async (t) => {
   const urls = {
+    arc: (id) =>
+      `https://arc.dev/remote-jobs/j/example-engineer-${String(id).padStart(10, '0')}`,
     ashby: (id) =>
       `https://jobs.ashbyhq.com/example/${String(id).padStart(8, '0')}-abcd-abcd-abcd-123456789abc`,
     greenhouse: (id) =>
@@ -276,6 +278,16 @@ test('discovery normalizes UUID casing but preserves board casing and saved deci
 });
 
 for (const [name, url, endpoint, response] of [
+  [
+    'Arc',
+    'https://arc.dev/remote-jobs/j/example-engineer-pyvw0951qo',
+    'https://api.arc.dev/p/job-posts/pyvw0951qo',
+    {
+      random_key: 'pyvw0951qo',
+      description: '<p>US Laravel role</p>',
+      posted_at: 1735819200,
+    },
+  ],
   [
     'SmartRecruiters',
     'https://jobs.smartrecruiters.com/example/123',
