@@ -5,10 +5,11 @@ import type { SearchDiscovery, SearchOutcome } from './types.ts';
 export async function searchGoogleListings(
   config: GoogleConfig,
   ats: AtsDefinition,
+  observeRequest?: () => (result: 'payment_required' | 'success') => void,
 ): Promise<SearchOutcome> {
   const searched = await runParallelGoogleSearchesDetailed(
     [scopedGoogleQuery(config.query, ats.hosts)],
-    { num: 100, ats: ats.selector },
+    { num: 100, ats: ats.selector, observeRequest },
   );
   return {
     discoveries: searched.results.flatMap<SearchDiscovery>((result) => {
@@ -57,6 +58,7 @@ export interface SearchBatchOptions {
   country?: string;
   language?: string;
   num?: number;
+  observeRequest?: () => (result: 'payment_required' | 'success') => void;
 }
 
 export function normalizeGoogleQuery(query: string): string {
@@ -130,30 +132,43 @@ function getAutomApiKey(): string {
   return apiKey;
 }
 
-async function searchPage(url: URL, apiKey: string) {
+async function automErrorMessage(response: Response): Promise<string> {
+  const body = await response.json().catch(() => null);
+  const parsed = v.safeParse(
+    v.object({
+      error: v.pipe(
+        v.string(),
+        v.check((value) => value.trim().length > 0),
+      ),
+    }),
+    body,
+  );
+  return parsed.success
+    ? parsed.output.error
+    : `Autom.dev Google search failed (HTTP ${response.status})`;
+}
+
+async function searchPage(
+  url: URL,
+  apiKey: string,
+  observeRequest?: SearchBatchOptions['observeRequest'],
+) {
   let response: Response;
+  let successfulRequest:
+    | ((result: 'payment_required' | 'success') => void)
+    | undefined;
   for (let attempt = 0; ; attempt++) {
+    successfulRequest = observeRequest?.();
     response = await fetch(url, {
       method: 'GET',
       signal: AbortSignal.timeout(30_000),
       headers: { 'x-api-key': apiKey, Accept: 'application/json' },
     });
+    if (response.status === 402) successfulRequest?.('payment_required');
     if (response.status === 404) return {};
     if (response.status === 200) break;
 
-    const body = await response.json().catch(() => null);
-    const parsed = v.safeParse(
-      v.object({
-        error: v.pipe(
-          v.string(),
-          v.check((value) => value.trim().length > 0),
-        ),
-      }),
-      body,
-    );
-    const message = parsed.success
-      ? parsed.output.error
-      : `Autom.dev Google search failed (HTTP ${response.status})`;
+    const message = await automErrorMessage(response);
     const rateLimited =
       response.status === 401 && message.toLowerCase().includes('rate limit');
     if (attempt >= 2 || (!rateLimited && response.status !== 500))
@@ -166,6 +181,7 @@ async function searchPage(url: URL, apiKey: string) {
     message: 'Invalid Autom.dev search response',
   });
   if (data.error) throw new Error(data.error);
+  successfulRequest?.('success');
   return data;
 }
 
@@ -231,7 +247,7 @@ export async function googleSearch(
   try {
     while (results.length < limit) {
       url.searchParams.set('page', String(page));
-      const data = await searchPage(url, apiKey);
+      const data = await searchPage(url, apiKey, options.observeRequest);
       const before = results.length;
       appendResults(results, seen, pageResults(data, query), limit);
       console.error(

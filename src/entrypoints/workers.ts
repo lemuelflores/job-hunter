@@ -47,7 +47,7 @@ export function startGoogleWorker(
       store,
       'google',
       ats,
-      createGoogleSearch(profile.google, ats),
+      createGoogleSearch(profile.google, ats, store),
       (search) =>
         discoverGoogleJobs(
           store,

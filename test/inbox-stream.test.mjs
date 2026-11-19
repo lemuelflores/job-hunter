@@ -51,6 +51,53 @@ function request(path, options = {}) {
   });
 }
 
+test('Autom payment state is delivered live and clears after a later successful request', async (t) => {
+  const store = new SqliteStore(':memory:');
+  const hub = new InboxStreamHub({
+    openStore: () => store,
+    closeStoreOnIdle: false,
+    redisHealth: async () => 'ready',
+    schedulerExpected: async () => false,
+    pollIntervalMs: 0,
+    healthIntervalMs: 0,
+    heartbeatIntervalMs: 0,
+  });
+  t.after(() => {
+    hub.close();
+    store.close();
+  });
+  const handler = createInboxHandler({
+    store,
+    port: 3000,
+    redisHealth: async () => 'ready',
+    schedulerExpected: async () => false,
+    streamHub: hub,
+    enqueue: async () => {},
+    retry: async () => {},
+  });
+  const stream = createReader(await handler(request('/api/inbox/stream')));
+  assert.equal(
+    (await stream.nextFrame()).message.health.automPaymentRequired,
+    false,
+  );
+  store.recordAutomPaymentResult(
+    'payment_required',
+    store.automPaymentGeneration(),
+  );
+  hub.pollOnce();
+  assert.equal(
+    (await stream.nextFrame()).message.health.automPaymentRequired,
+    true,
+  );
+  store.recordAutomPaymentResult('success', store.automPaymentGeneration());
+  hub.pollOnce();
+  assert.equal(
+    (await stream.nextFrame()).message.health.automPaymentRequired,
+    false,
+  );
+  await stream.cancel();
+});
+
 test('stream catches up changes committed during initial snapshot and delivers live updates', async (t) => {
   const root = mkdtempSync('/tmp/opencode/job-stream-catchup-');
   const dbPath = join(root, 'jobs.sqlite');
@@ -352,6 +399,7 @@ test('stream delivers notification and health transitions as they occur', async 
     workers: 'ready',
     scheduler: 'ready',
     redis: 'ready',
+    automPaymentRequired: false,
     assessment: null,
   });
 

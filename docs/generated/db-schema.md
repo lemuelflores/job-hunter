@@ -6,7 +6,7 @@ to inspect without reverse-engineering them from code.
 ## Source
 
 - **Derived from:** `src/infra/sqlite.ts` (`SqliteStore` constructor and migrations)
-- **Last refreshed:** `2026-11-16`
+- **Last refreshed:** `2026-11-19`
 
 ## Notes
 
@@ -14,6 +14,18 @@ to inspect without reverse-engineering them from code.
 - Update this file whenever tables, columns, triggers, or indexes in `src/infra/sqlite.ts` change.
 
 ## Tables
+
+### `autom_payment_state`
+
+Durable Autom payment-required condition and request generation fence.
+
+```sql
+CREATE TABLE autom_payment_state (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  required INTEGER NOT NULL CHECK(required IN (0,1)),
+  generation INTEGER NOT NULL
+);
+```
 
 ### `assessment_gate`
 

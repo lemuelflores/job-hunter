@@ -55,6 +55,7 @@ export const healthSchema = v.object({
   workers: healthState,
   scheduler: healthState,
   redis: healthState,
+  automPaymentRequired: v.optional(v.boolean()),
   assessment: v.optional(
     v.nullable(
       v.object({

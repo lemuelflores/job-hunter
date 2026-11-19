@@ -21,7 +21,7 @@ inbox so agents do not invent UI patterns unpredictably.
   - **Screen load states (`ReviewLoadState`):** `loading` (`role="status"`), `error` (`role="alert"` with "Try again" action), and `ready`.
   - **Empty states:** Distinct copy when a status bucket has zero listings vs. when active search/recommendation/score filters match zero listings in a non-empty bucket.
   - **Listing processing states (`ReviewListing['processing']`):** `waiting`, `complete`, `failed` (with error message and Retry button), `unavailable` (terminal crawl failure), and `not_scheduled`.
-  - **Operational & stream states (`src/app/operational-alerts.tsx`):** Persistent top alert banners for unavailable `workers`, `scheduler`, `redis`, or disconnected live SSE stream; header notification bell with unread indicator, snapshot-bounded "Clear all", and bottom-right toast for newly arriving failures (never replaying backlog toasts on initial load).
+- **Operational & stream states (`src/app/operational-alerts.tsx`):** Persistent top alert banners for unavailable `workers`, `scheduler`, `redis`, a disconnected live SSE stream, or an Autom payment requirement; header notification bell with unread indicator, snapshot-bounded "Clear all", and bottom-right toast for newly arriving failures (never replaying backlog toasts on initial load).
 - **URL-synchronized filters (`src/app/inbox-filters.ts`):**
   - Filter state (`status`, `q`, `rec`, `score`) lives in URL search parameters and is parsed identically on server (`filteredInbox`) and client (`matchesInboxFilters`).
 

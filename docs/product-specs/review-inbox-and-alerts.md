@@ -39,6 +39,10 @@ failure alerts.
    time, and a **Resume** control. Resuming before the reset time explicitly
    tests one queued listing early; the banner reports waiting or probing and
    keeps a failed resume action retryable.
+5. An Autom HTTP 402 response displays a persistent payment alert above the inbox.
+   It survives reloads and bell read/clear actions. A later successful Autom
+   request clears it; transient failures and older in-flight successes do not.
+   Search failures remain in the bell. The alert does not schedule extra searches.
 
 ## Acceptance Criteria
 

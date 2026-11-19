@@ -273,6 +273,12 @@ export class SqliteStore {
         ready INTEGER NOT NULL CHECK(ready IN (0,1)),
         redis_ready INTEGER NOT NULL CHECK(redis_ready IN (0,1))
       )`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS autom_payment_state (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        required INTEGER NOT NULL CHECK(required IN (0,1)),
+        generation INTEGER NOT NULL
+      )`);
+      this.db.exec('INSERT OR IGNORE INTO autom_payment_state VALUES(1,0,0)');
       this.migrateHeartbeatReadiness();
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS assessment_gate (
@@ -1440,6 +1446,45 @@ export class SqliteStore {
         );
       this.touchNotificationsRevision();
       return Number(result.lastInsertRowid);
+    });
+  }
+
+  automPaymentRequired(): boolean {
+    const row = this.db
+      .prepare('SELECT required FROM autom_payment_state WHERE singleton=1')
+      .get();
+    return Number(row?.required) === 1;
+  }
+
+  automPaymentGeneration(): number {
+    const row = this.db
+      .prepare('SELECT generation FROM autom_payment_state WHERE singleton=1')
+      .get();
+    if (!row) throw new Error('Autom payment state is missing');
+    return Number(row.generation);
+  }
+
+  recordAutomPaymentResult(
+    result: 'payment_required' | 'success',
+    generation: number,
+  ): void {
+    this.inTransaction(() => {
+      if (result === 'payment_required') {
+        const wasRequired = this.automPaymentRequired();
+        this.db
+          .prepare(
+            'UPDATE autom_payment_state SET required=1,generation=generation+1 WHERE singleton=1',
+          )
+          .run();
+        if (!wasRequired) this.touchHeartbeatsRevision();
+        return;
+      }
+      const changed = this.db
+        .prepare(
+          'UPDATE autom_payment_state SET required=0 WHERE singleton=1 AND required=1 AND generation=?',
+        )
+        .run(generation).changes;
+      if (changed) this.touchHeartbeatsRevision();
     });
   }
 

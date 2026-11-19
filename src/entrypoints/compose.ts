@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { loadProfile, ROOT } from '../infra/config.ts';
+import type { SqliteStore } from '../infra/sqlite.ts';
 import { arc } from '../integrations/ats/arc.ts';
 import { ashby } from '../integrations/ats/ashby.ts';
 import { bamboohr } from '../integrations/ats/bamboohr.ts';
@@ -88,10 +89,39 @@ export function createCrawlExtractors(): CrawlExtractors {
 export function createGoogleSearch(
   config: GoogleConfig,
   selector: GoogleAts,
+  store?: SqliteStore,
 ): SearchListings {
   const ats = ATS_DEFINITIONS.find((ats) => ats.selector === selector);
   if (!ats) throw new Error(`Unknown ATS: ${selector}`);
-  return () => searchGoogleListings(config, ats);
+  return () =>
+    searchGoogleListings(
+      config,
+      ats,
+      store
+        ? () => {
+            let generation: number;
+            try {
+              generation = store.automPaymentGeneration();
+            } catch (error) {
+              console.error(
+                '[health] Could not read Autom payment state:',
+                error,
+              );
+              return () => {};
+            }
+            return (result) => {
+              try {
+                store.recordAutomPaymentResult(result, generation);
+              } catch (error) {
+                console.error(
+                  '[health] Could not record Autom payment state:',
+                  error,
+                );
+              }
+            };
+          }
+        : undefined,
+    );
 }
 
 export function createFreehireSearch(

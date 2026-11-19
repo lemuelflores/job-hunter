@@ -34,6 +34,10 @@ export function HealthAlerts({
     );
   if (!health) return null;
   const messages: string[] = [];
+  if (health.automPaymentRequired)
+    messages.push(
+      'Autom requires payment. Add credits or settle outstanding invoices to restore Google searches.',
+    );
   if (health.redis === 'unavailable')
     messages.push(
       'Redis is unavailable or not ready. Check the Redis connection; workers and the scheduler cannot operate normally until it recovers.',

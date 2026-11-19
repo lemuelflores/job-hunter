@@ -20,6 +20,9 @@ and automatically mark expired listings as `stale`.
 3. `saveDiscoveries` persists new listings in `jobs` with `crawl` and `assessment` stages set to `'pending'` and enqueues `'crawl'`.
 4. Existing URLs are deduplicated: rediscovery updates `last_seen` and fills only blank identity fields without resetting saved text, completed stages, failed/terminal stages, or user review status.
 5. If a multi-page search fails after earlier pages succeed, earlier pages are committed and dispatched for crawling before throwing `DiscoveryPartialFailure` and recording a `search_failed` notification with `partial: true`.
+6. Autom HTTP 402 sets the shared persistent payment alert. A subsequent successful
+   request clears it; other errors do not. In-flight requests started before a
+   payment failure cannot clear that failure.
 
 ### 2. Manual URL Submission (`src/workflow/add-manual-listing.ts`)
 

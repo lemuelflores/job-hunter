@@ -227,6 +227,31 @@ test('production inbox displays and updates isolated saved reviews', {
       await notificationsPage.close();
     },
   );
+  await t.test(
+    'Autom payment alert persists across reload and clears on recovery',
+    async () => {
+      const database = new SqliteStore(path);
+      const alertPage = await browser.newPage();
+      await alertPage.goto(base);
+      const alert = alertPage.getByText(
+        'Autom requires payment. Add credits or settle outstanding invoices to restore Google searches.',
+      );
+      database.recordAutomPaymentResult(
+        'payment_required',
+        database.automPaymentGeneration(),
+      );
+      await expect(alert).toBeVisible();
+      await alertPage.reload();
+      await expect(alert).toBeVisible();
+      database.recordAutomPaymentResult(
+        'success',
+        database.automPaymentGeneration(),
+      );
+      await expect(alert).toHaveCount(0);
+      database.close();
+      await alertPage.close();
+    },
+  );
   await t.test('health alerts clear after process recovery', async () => {
     const database = new SqliteStore(path);
     database.recordHeartbeat('workers', Date.now(), false, true);

@@ -79,6 +79,7 @@ export async function evaluateOperationalHealth(
   return {
     ...health,
     redis: combinedRedisHealth(redis, health.redis),
+    automPaymentRequired: store.automPaymentRequired(),
     assessment: gate
       ? {
           state: gate.state,
@@ -105,6 +106,7 @@ function sameHealth(a: Health | null, b: Health): boolean {
     a.workers === b.workers &&
     a.scheduler === b.scheduler &&
     a.redis === b.redis &&
+    a.automPaymentRequired === b.automPaymentRequired &&
     JSON.stringify(a.assessment) === JSON.stringify(b.assessment)
   );
 }

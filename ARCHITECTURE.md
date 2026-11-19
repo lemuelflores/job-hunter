@@ -161,6 +161,9 @@ Use a fixed directional layer model so modules do not accumulate ad hoc cross-im
   independently of those heartbeats. A SQLite outage can prevent durable
   notification recording. Reporting errors must not change discovery or
   scheduling outcomes.
+- **Autom payment state:** SQLite stores the provider-wide payment condition
+  independently of notification history. A request-generation fence prevents
+  older in-flight successes from clearing a later HTTP 402.
 - **Stale checks are fenced:** SQLite persists sweep progress, pacing, and provider
   cooldowns independently of queue delivery. Late results cannot overwrite a
   later claim or review decision.
