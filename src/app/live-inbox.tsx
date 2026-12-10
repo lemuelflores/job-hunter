@@ -4,7 +4,11 @@ import { usePathname, useSearchParams } from 'next/navigation.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as v from 'valibot';
 import { AddListingDialog } from './add-listing-dialog.tsx';
-import { matchesInboxFilters, readFilters } from './inbox-filters.ts';
+import {
+  type InboxFilters,
+  matchesInboxFilters,
+  readFilters,
+} from './inbox-filters.ts';
 import {
   HealthAlerts,
   NotificationBell,
@@ -160,15 +164,10 @@ function activeFiltersFor(search: string, defaultStatus: ReviewStatus) {
 
 function matchesOrSelected(
   item: ReviewListing,
-  filters: ReturnType<typeof activeFiltersFor>,
+  filters: InboxFilters,
   selectedId: number | null,
 ): boolean {
-  if (matchesInboxFilters(item, filters)) return true;
-  if (item.id !== selectedId) return false;
-  return matchesInboxFilters(item, {
-    ...filters,
-    status: item.reviewStatus,
-  });
+  return item.id === selectedId || matchesInboxFilters(item, filters);
 }
 
 function upsertOrDiscardListing(
@@ -297,27 +296,6 @@ function initialDefaultStatus(
   };
 }
 
-function syncDefaultStatus(
-  current: DefaultStatusState,
-  selectedId: number | null,
-  latestById: Map<number, ReviewListing>,
-  state: ReviewLoadState,
-): DefaultStatusState {
-  if (current.id === selectedId) return current;
-  const fromLatest =
-    selectedId !== null ? latestById.get(selectedId) : undefined;
-  const fromState =
-    state.status === 'ready'
-      ? state.listings.find((item) => item.id === selectedId)
-      : undefined;
-  const known = fromLatest ?? fromState;
-  return {
-    id: selectedId,
-    status: known?.reviewStatus ?? 'active',
-    resolved: Boolean(known) || selectedId === null,
-  };
-}
-
 function resolveSnapshotDefaultStatus(
   current: DefaultStatusState,
   selectedId: number | null,
@@ -370,12 +348,6 @@ export function LiveInbox({
   const defaultStatusRef = useRef<DefaultStatusState>(
     initialDefaultStatus(initialState, selectedId),
   );
-  defaultStatusRef.current = syncDefaultStatus(
-    defaultStatusRef.current,
-    selectedId,
-    latestListingsRef.current,
-    state,
-  );
   const totalsRef = useRef<StatusTotals | null>(null);
   const seenRef = useRef<number | null>(null);
   const liveReadyRef = useRef(false);
@@ -383,6 +355,7 @@ export function LiveInbox({
   const snapshotReadyRef = useRef(false);
 
   const snapshotRequestRef = useRef<AbortController | null>(null);
+  const lastSnapshotSearchRef = useRef<string | null>(null);
   const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamRequestRef = useRef<AbortController | null>(null);
   const streamTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -656,9 +629,15 @@ export function LiveInbox({
 
   useEffect(() => {
     if (!activeRef.current) return;
-    searchRef.current = search;
+    const sameQuery = lastSnapshotSearchRef.current === search;
+    lastSnapshotSearchRef.current = search;
+    if (
+      sameQuery &&
+      (selectedId === null || latestListingsRef.current.has(selectedId))
+    )
+      return;
     void loadSnapshot();
-  }, [loadSnapshot, search]);
+  }, [loadSnapshot, search, selectedId]);
 
   useEffect(() => {
     if (!toasts.length) return;
@@ -718,24 +697,17 @@ export function LiveInbox({
     }
   }
 
-  const selectListing = useCallback(
-    (
-      id: number | null,
-      mode: 'push' | 'replace' = 'push',
-      search = window.location.search,
-    ) => {
-      const path = id === null ? '/' : `/${id}`;
-      if (
-        window.location.pathname === path &&
-        window.location.search === search
-      )
-        return;
-      const url = `${path}${search}${window.location.hash}`;
-      if (mode === 'replace') window.history.replaceState(null, '', url);
-      else window.history.pushState(null, '', url);
-    },
-    [],
-  );
+  const selectListing = useCallback((id: number) => {
+    const { pathname, search, hash } = window.location;
+    const path = `/${id}`;
+    if (pathname === path) return;
+    window.history.pushState(null, '', `${path}${search}${hash}`);
+  }, []);
+  const selectedListing =
+    selectedId !== null && state.status === 'ready'
+      ? (state.listings.find((item) => item.id === selectedId) ??
+        latestListingsRef.current.get(selectedId))
+      : undefined;
 
   return (
     <>
@@ -810,7 +782,8 @@ export function LiveInbox({
         }
         state={state}
         now={now}
-        selectedId={selectedId}
+        selectedListing={selectedListing}
+        defaultStatus={defaultStatusRef.current.status}
         search={search ? `?${search}` : ''}
         onSearchChange={(next) => {
           const url = `${window.location.pathname}${next}${window.location.hash}`;

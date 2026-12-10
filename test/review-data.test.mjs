@@ -86,5 +86,8 @@ test('filteredInbox retains a selected listing whose status differs from the act
     1,
   );
   assert.equal(nonMatchingQuery.total, 1);
-  assert.deepEqual(nonMatchingQuery.listings, []);
+  assert.deepEqual(
+    nonMatchingQuery.listings.map((item) => item.id),
+    [1],
+  );
 });

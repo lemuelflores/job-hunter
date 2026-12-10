@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AddListingDialog } from '../../src/app/add-listing-dialog.tsx';
 import {
+  matchesInboxFilters,
+  readFilters,
+} from '../../src/app/inbox-filters.ts';
+import {
   type ReviewListing,
   ReviewScreen,
 } from '../../src/app/review-inbox.tsx';
@@ -202,7 +206,12 @@ function Fixture() {
       })),
     );
   });
-  const mode = new URLSearchParams(window.location.search).get('state');
+  const params = new URLSearchParams(search);
+  const mode = params.get('state');
+  const [selectedId, selectListing] = useState(() => {
+    const filters = readFilters(params, 'active');
+    return listings.find((item) => matchesInboxFilters(item, filters))?.id;
+  });
   return (
     <ReviewScreen
       now={
@@ -211,6 +220,8 @@ function Fixture() {
           : undefined
       }
       search={search}
+      selectedListing={listings.find((item) => item.id === selectedId)}
+      onSelect={selectListing}
       onSearchChange={(next) => {
         const url = `${window.location.pathname}${next}${window.location.hash}`;
         window.history.replaceState(null, '', url);

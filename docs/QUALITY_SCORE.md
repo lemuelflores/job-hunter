@@ -44,6 +44,8 @@ time across product domains and architectural layers.
 | 2026-11-15 | Inbox card selection render isolation | 100% | 0 | 0 | Typecheck, Biome, 516 Node tests and browser suite passed; a large-inbox regression guards against reformatting unchanged cards. Local development selection commits measured 29–47ms after, versus 260–620ms before (1,208 cards; headless Chromium). |
 | 2026-11-19 | Autom payment-required alert | 100% | 0 | 0 | Typecheck, Biome, 582 Node tests, 41 queue tests, 41 Playwright tests, and 23 production browser tests passed. |
 | 2026-12-10 | Ashby board-name case matching | 100% | 0 | 0 | Regression reproduced the GigaML error before the fix; typecheck, Biome, and all 583 Node tests passed after it. Extraction also succeeded with a live Ashby board response. |
+| 2026-12-10 | Inbox selection after Stale or Applied | 100% | 1 | 0 | Both browser regressions reproduced the jump before the fix and passed after it. Typecheck, Biome, 583 Node tests, 41 Playwright UI tests, and all 25 production browser tests passed; the existing query-string test failed once and passed on rerun. |
+| 2026-12-10 | Independent inbox filters and report selection | 100% | 0 | 0 | Browser and snapshot assertions failed before the refactor. Typecheck, Biome, 583 Node tests, 41 Playwright UI tests, and 25 production browser tests passed. Coverage includes a filtered-out report, zero matches, reload, and Back after triage. |
 
 ## Simplification Log
 

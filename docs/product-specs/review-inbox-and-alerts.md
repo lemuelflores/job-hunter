@@ -16,12 +16,13 @@ failure alerts.
 
 ### 1. Browsing, Filtering, and Triage (`src/app/review-inbox.tsx`, `src/app/inbox-filters.ts`)
 
-1. Initial load fetches `GET /api/inbox` with the current URL filter parameters (`status`, `q`, `rec`, `score`). Default `status` is `'active'` (or the selected listing's status when navigating directly to `/<id>`).
+1. Initial load fetches `GET /api/inbox` with the current URL filter parameters (`status`, `q`, `recommendation`, `minScore`). Default `status` is `'active'` (or the selected listing's status when navigating directly to `/<id>`).
 2. Left column displays matching listings with company, role title, relative posted/found dates, verdict badge (`Apply`/`Maybe`/`Skip`), score badge, or processing state badge (`waiting`, `failed`, `unavailable`, `not_scheduled`).
 3. Selecting a listing renders its full assessment report in the right column—using a two-zone asymmetric brief (`.report__brief-grid`: borderless `Verdict` and non-empty `Hard stops` / `Decision-changing questions` callouts plus unboxed `Strengths` and `Concerns to weigh` lists on the left, paired with a neutral `.report__vitals` sidebar for `Compensation`, `Schedule`, and `Role summary` on the right, omitting empty sections) above the full-width `Eligibility` and `Requirements` tables—and toolbar actions:
-   - Status transitions (`Applied` -> `'applied'`, `Hide` -> `'hidden'`, `Reject` -> `'rejected'`, `Stale` -> `'stale'`, `Restore` -> `'active'`, omitting the listing's current status) via `POST /api/inbox/status`. Changing status removes the listing from the left-column list if it no longer matches the active `status` filter while keeping its report open and actionable in the right pane.
+   - Status transitions (`Applied` -> `'applied'`, `Hide` -> `'hidden'`, `Reject` -> `'rejected'`, `Stale` -> `'stale'`, `Restore` -> `'active'`, omitting the listing's current status) via `POST /api/inbox/status`. Changing status removes the listing from the left-column list if it no longer matches the active `status` filter while keeping its report open and actionable in the right pane. Clicking another listing then selects that listing, not the first listing in the current view.
    - `View` external listing link.
    - `Retry` button (`POST /api/inbox/retry`) when `processing === 'failed'`.
+4. Search and filters change only the left column. The right pane follows the listing ID in the URL path, even when that listing is not in the results or there are no matches. Filter changes update the query string without changing the path. Snapshots requested with `selectedId` include that report even if it is outside the filters; it does not count as an extra match.
 
 ### 2. Real-Time SSE Updates (`src/app/inbox-stream.ts`, `src/app/live-inbox.tsx`)
 

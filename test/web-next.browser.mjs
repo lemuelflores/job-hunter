@@ -12,7 +12,7 @@ import { redisServer } from './fixtures/redis-server.mjs';
 import { assessment, result } from './fixtures/workflow.mjs';
 
 test('production inbox displays and updates isolated saved reviews', {
-  timeout: 30000,
+  timeout: 45000,
 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'job-hunter-next-'));
   const redis = await redisServer(t);
@@ -497,7 +497,7 @@ test('production inbox displays and updates isolated saved reviews', {
   updated.saveAssessment(2, assessment);
   updated.close();
   await t.test(
-    'filter changes request only matching listings and can broaden results',
+    'search changes the results without changing the open report, including on reload',
     async () => {
       const queryPage = await browser.newPage();
       await queryPage.goto(`${base}/2?q=Second`);
@@ -513,11 +513,32 @@ test('production inbox displays and updates isolated saved reviews', {
       const body = await (await response).json();
       assert.deepEqual(
         body.listings.map((item) => item.id),
-        [1],
+        [2, 1],
       );
       assert.equal(body.total, 2);
       await expect(
         queryPage.getByRole('link', { name: /Production test engineer/ }),
+      ).toBeVisible();
+      await expect(
+        queryPage.getByRole('link', { name: /Second test engineer/ }),
+      ).toHaveCount(0);
+      await expect(queryPage).toHaveURL(`${base}/2?q=Production&status=active`);
+      await expect(
+        queryPage.getByRole('heading', { name: 'Second test engineer' }),
+      ).toBeVisible();
+      await queryPage.getByLabel('Find an evaluation').fill('no matching jobs');
+      await expect(
+        queryPage.getByText('No listings match your search.'),
+      ).toBeVisible();
+      await expect(
+        queryPage.getByRole('heading', { name: 'Second test engineer' }),
+      ).toBeVisible();
+      await expect(queryPage).toHaveURL(
+        `${base}/2?q=no+matching+jobs&status=active`,
+      );
+      await queryPage.reload();
+      await expect(
+        queryPage.getByRole('heading', { name: 'Second test engineer' }),
       ).toBeVisible();
       await queryPage.close();
     },
@@ -526,7 +547,12 @@ test('production inbox displays and updates isolated saved reviews', {
     'query-string changes filter the inbox without reloading',
     async () => {
       const queryPage = await browser.newPage();
-      await queryPage.goto(`${base}/2`);
+      await Promise.all([
+        queryPage.waitForResponse(
+          (response) => new URL(response.url()).pathname === '/api/inbox',
+        ),
+        queryPage.goto(`${base}/2`),
+      ]);
       await expect(
         queryPage.getByRole('link', { name: /Second test engineer/ }),
       ).toBeVisible();
@@ -611,10 +637,7 @@ test('production inbox displays and updates isolated saved reviews', {
             window.historyWrites.map((entry) => `${entry.method} ${entry.url}`),
           ),
         ]),
-        [
-          'replaceState /2?q=Production&status=active',
-          'replaceState /1?q=Production&status=active',
-        ],
+        ['replaceState /2?q=Production&status=active'],
       );
       await searchPage.close();
     },
@@ -673,7 +696,7 @@ test('production inbox displays and updates isolated saved reviews', {
   ).toBeVisible();
   await page.getByLabel('Find an evaluation').fill('Production test engineer');
   await expect(page).toHaveURL(
-    `${base}/1?q=Production+test+engineer&status=active`,
+    `${base}/2?q=Production+test+engineer&status=active`,
   );
   await page.getByLabel('Find an evaluation').clear();
   await page.getByRole('link', { name: /Second test engineer/ }).click();
@@ -1080,4 +1103,49 @@ test('production inbox displays and updates isolated saved reviews', {
       assert.equal(maxConcurrentStreams, 1);
     },
   );
+
+  for (const action of ['Stale', 'Applied']) {
+    await t.test(
+      `clicking a non-first listing after marking another ${action} keeps the clicked listing selected`,
+      async (t) => {
+        const writer = new SqliteStore(path);
+        writer.setReviewStatus('1', 'active');
+        writer.setReviewStatus('2', 'active');
+        writer.setReviewStatus('3', 'active');
+        writer.close();
+
+        const actionPage = await browser.newPage();
+        t.after(() => actionPage.close());
+        await actionPage.goto(`${base}/2`);
+        await actionPage
+          .getByRole('button', { name: action, exact: true })
+          .click();
+        await expect(
+          actionPage.getByRole('link', { name: /Second test engineer/ }),
+        ).toHaveCount(0);
+        await expect(
+          actionPage.getByRole('heading', { name: 'Second test engineer' }),
+        ).toBeVisible();
+        await expect(
+          actionPage.getByRole('link', { name: /Live systems role/ }),
+        ).toBeVisible();
+
+        const target = actionPage.getByRole('link', {
+          name: /Production test engineer/,
+        });
+        await target.click();
+        await expect(
+          actionPage.getByRole('heading', { name: 'Production test engineer' }),
+        ).toBeVisible();
+        await expect(target).toHaveAttribute('aria-current', 'page');
+        await expect(actionPage).toHaveURL(`${base}/1`);
+        await actionPage.goBack();
+        await expect(actionPage).toHaveURL(`${base}/2`);
+        await expect(
+          actionPage.getByRole('heading', { name: 'Second test engineer' }),
+        ).toBeVisible();
+        await expect(target).toBeVisible();
+      },
+    );
+  }
 });

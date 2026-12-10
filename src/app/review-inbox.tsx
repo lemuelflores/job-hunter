@@ -1,14 +1,7 @@
 'use client';
 
 import * as Popover from '@radix-ui/react-popover';
-import {
-  memo,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { memo, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { Assessment } from '../core/assessment.ts';
 import type { ReviewStatus } from '../core/listing.ts';
 import {
@@ -50,14 +43,11 @@ interface ReviewInboxProps {
   addControl?: ReactNode;
   alertContent?: ReactNode;
   now?: number;
-  selectedId?: number | null;
+  selectedListing: ReviewListing | undefined;
+  defaultStatus: ReviewStatus;
   search: string;
   onSearchChange: (search: string) => void;
-  onSelect?: (
-    id: number | null,
-    mode?: 'push' | 'replace',
-    search?: string,
-  ) => void;
+  onSelect: (id: number) => void;
 }
 
 export type ReviewLoadState =
@@ -76,7 +66,8 @@ export function ReviewScreen({
   onRetry,
   onReload,
   now,
-  selectedId,
+  selectedListing,
+  defaultStatus = 'active',
   search,
   onSearchChange,
   onSelect,
@@ -88,14 +79,11 @@ export function ReviewScreen({
   onRetry: ReviewInboxProps['onRetry'];
   onReload: () => void;
   now?: number;
-  selectedId?: number | null;
+  selectedListing: ReviewInboxProps['selectedListing'];
+  defaultStatus?: ReviewStatus;
   search: string;
   onSearchChange: (search: string) => void;
-  onSelect?: (
-    id: number | null,
-    mode?: 'push' | 'replace',
-    search?: string,
-  ) => void;
+  onSelect: ReviewInboxProps['onSelect'];
   addControl?: ReactNode;
   alertContent?: ReactNode;
 }) {
@@ -133,7 +121,8 @@ export function ReviewScreen({
       addControl={addControl}
       alertContent={alertContent}
       now={now}
-      selectedId={selectedId}
+      selectedListing={selectedListing}
+      defaultStatus={defaultStatus}
       search={search}
       onSearchChange={onSearchChange}
       onSelect={onSelect}
@@ -611,48 +600,6 @@ function SearchInput({
   );
 }
 
-function statusForSelected(
-  listings: ReviewListing[],
-  selected: number | null,
-): ReviewStatus {
-  return (
-    listings.find((item) => item.id === selected)?.reviewStatus ?? 'active'
-  );
-}
-
-function initialRetainedId(
-  listings: ReviewListing[],
-  selected: number | null,
-  status: ReviewStatus,
-): number | null {
-  if (selected === null) return null;
-  const item = listings.find((entry) => entry.id === selected);
-  return item && item.reviewStatus !== status ? selected : null;
-}
-
-function resolveCurrentListing(
-  listings: ReviewListing[],
-  filtered: ReviewListing[],
-  filters: InboxFilters,
-  selected: number | null,
-  retainedId: number | null,
-): ReviewListing | undefined {
-  const inFiltered = filtered.find((item) => item.id === selected);
-  if (inFiltered) return inFiltered;
-  if (retainedId !== null && retainedId === selected) {
-    const retained = listings.find(
-      (item) =>
-        item.id === retainedId &&
-        matchesInboxFilters(item, {
-          ...filters,
-          status: item.reviewStatus,
-        }),
-    );
-    if (retained) return retained;
-  }
-  return filtered[0];
-}
-
 function emptyInboxMessage(
   status: ReviewStatus,
   query: string,
@@ -737,48 +684,18 @@ export function ReviewInbox({
   onStatusChange,
   onRetry,
   now,
-  selectedId,
+  selectedListing,
+  defaultStatus,
   search,
   onSearchChange,
   onSelect,
   addControl,
   alertContent,
 }: ReviewInboxProps) {
-  const [localSelected, setLocalSelected] = useState<number | null>(null);
-  const selected = selectedId === undefined ? localSelected : selectedId;
-  const defaultStatusRef = useRef<{
-    id: number | null;
-    status: ReviewStatus;
-  }>({
-    id: selected,
-    status: statusForSelected(listings, selected),
-  });
-  if (defaultStatusRef.current.id !== selected) {
-    defaultStatusRef.current = {
-      id: selected,
-      status: statusForSelected(listings, selected),
-    };
-  }
-  const defaultStatus = defaultStatusRef.current.status;
   const [searchResetKey, setSearchResetKey] = useState(0);
   const filters = readFilters(new URLSearchParams(search), defaultStatus);
   const { query, status, verdicts, minScore } = filters;
-  const [retainedId, setRetainedId] = useState<number | null>(() =>
-    initialRetainedId(listings, selected, status),
-  );
   const currentTime = now ?? Date.now();
-  function select(id: number | null, mode: 'push' | 'replace' = 'push') {
-    if (onSelect) onSelect(id, mode);
-    else setLocalSelected(id);
-  }
-  const selectCard = useCallback(
-    (id: number) => {
-      setRetainedId(null);
-      if (onSelect) onSelect(id, 'push');
-      else setLocalSelected(id);
-    },
-    [onSelect],
-  );
   useEffect(() => {
     function resetSearch() {
       setSearchResetKey((key) => key + 1);
@@ -800,27 +717,13 @@ export function ReviewInbox({
       url.searchParams.append('recommendation', verdict);
     if (validScore(next.minScore))
       url.searchParams.set('minScore', next.minScore);
-    setRetainedId(null);
     onSearchChange(url.search);
-    if (!onSelect) setLocalSelected(null);
   }
   const score = useDebouncedFilter(minScore, searchResetKey, (value) =>
     updateFilters({ minScore: value }),
   );
   const filtered = filterListings(listings, filters);
-  const current = resolveCurrentListing(
-    listings,
-    filtered,
-    filters,
-    selected,
-    retainedId,
-  );
   const emptyCopy = emptyInboxMessage(status, query, verdicts, minScore);
-  useEffect(() => {
-    if (!onSelect) return;
-    const currentId = current?.id ?? null;
-    if (selected !== currentId) onSelect(currentId, 'replace');
-  }, [current?.id, filtered, listings, onSelect, selected, status]);
   const hasActivePopoverFilters =
     status !== 'active' || verdicts.length > 0 || validScore(minScore);
   return (
@@ -984,9 +887,9 @@ export function ReviewInbox({
                   key={item.id}
                   item={item}
                   search={search}
-                  selected={item.id === current?.id}
+                  selected={item.id === selectedListing?.id}
                   now={currentTime}
-                  onSelect={selectCard}
+                  onSelect={onSelect}
                 />
               ))
             ) : (
@@ -999,16 +902,11 @@ export function ReviewInbox({
           id="report-details"
           aria-label="Selected evaluation"
         >
-          {current ? (
+          {selectedListing ? (
             <Report
-              key={current.id}
-              listing={current}
-              onStatusChange={async (id, nextStatus) => {
-                defaultStatusRef.current = { id, status };
-                setRetainedId(id);
-                if (selected !== id) select(id, 'replace');
-                await onStatusChange(id, nextStatus);
-              }}
+              key={selectedListing.id}
+              listing={selectedListing}
+              onStatusChange={onStatusChange}
               onRetry={onRetry}
               now={currentTime}
             />

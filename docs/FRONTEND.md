@@ -7,7 +7,7 @@ inbox so agents do not invent UI patterns unpredictably.
 
 - **Designed for an all-day desktop inbox:** The primary interface (`src/app/review-inbox.tsx`, `src/app/live-inbox.tsx`) is a two-column master-detail workspace (`400px` listing list on the left, scrollable assessment report on the right, collapsing cleanly below `1000px` and `760px`).
 - **Optimize for scannability and calm clarity:** Use the established warm paper-and-ink palette (`src/app/inbox.css`) and clear semantic badges (`Apply`, `Maybe`, `Skip`, score, processing state) so the candidate can triage roles in seconds.
-- **Preserve user context across live updates:** SSE updates and status/retry mutations must never reset the user's active search query, filter selections, selected listing, scroll position, or keyboard focus.
+- **Preserve user context across live updates:** SSE updates and status/retry mutations must never reset the user's active search query, filter selections, selected listing, scroll position, or keyboard focus. Search and filters constrain the left column only; the right pane stays on the listing selected by the URL path.
 - **Accessibility is part of normal verification:** Semantic landmarks, `aria-current` / `aria-pressed` selection states, `role="status"` / `role="alert"` regions, keyboard navigation, and visible `:focus-visible` outlines are mandatory.
 
 ## Guardrails
