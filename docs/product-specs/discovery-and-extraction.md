@@ -33,6 +33,7 @@ and automatically mark expired listings as `stale`.
 ### 3. Crawl & Extraction (`src/workflow/crawl.ts`, `src/integrations/ats/`, `structured-data.ts`, `firecrawl.ts`)
 
 1. For URLs matching a registered ATS with a native extractor (`arc`, `ashby`, `bamboohr`, `breezyhr`, `freshteam`, `gem`, `greenhouse`, `himalayas`, `lever`, `pinpointhq`, `polymer`, `rippling`, `smartrecruiters`, `workable`), `extractListing` calls the ATS's public API directly. Arc derives its job key from the detail URL and validates the API response's key before saving the description and metadata. Arc HTTP 409 responses remain inconclusive for stale checks. Native ATS API failures **never** fall back to HTML scraping.
+   Ashby matches the requested posting UUID on the same board, ignoring differences in board-name casing returned by the API without changing stored URLs.
 2. For unmatched URLs, `extractListing` fetches the page HTML to extract JSON-LD `JobPosting` structured data (`src/integrations/structured-data.ts`). If structured data is absent or fails, it falls back to Firecrawl (`src/integrations/firecrawl.ts`), bounded by `FIRECRAWL_CONCURRENCY` per process.
 3. On success, `store.saveCrawl` atomically saves `listing_text`, fills blank `company`/`title`/`location`/`posted_at` fields, marks `crawl` `'complete'`, and enqueues `'assessment'`.
 

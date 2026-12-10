@@ -43,6 +43,7 @@ time across product domains and architectural layers.
 | 2026-11-13 | Shared `google` discovery queue at concurrency 5 (`docs/exec-plans/completed/2026-11-13-google-discovery-queue-concurrency.md`) | 100% | 0 | 0 | Typecheck, Biome check, 511 Node tests, and 35 isolated Redis queue tests (`pnpm test:queue`) passed. |
 | 2026-11-15 | Inbox card selection render isolation | 100% | 0 | 0 | Typecheck, Biome, 516 Node tests and browser suite passed; a large-inbox regression guards against reformatting unchanged cards. Local development selection commits measured 29–47ms after, versus 260–620ms before (1,208 cards; headless Chromium). |
 | 2026-11-19 | Autom payment-required alert | 100% | 0 | 0 | Typecheck, Biome, 582 Node tests, 41 queue tests, 41 Playwright tests, and 23 production browser tests passed. |
+| 2026-12-10 | Ashby board-name case matching | 100% | 0 | 0 | Regression reproduced the GigaML error before the fix; typecheck, Biome, and all 583 Node tests passed after it. Extraction also succeeded with a live Ashby board response. |
 
 ## Simplification Log
 

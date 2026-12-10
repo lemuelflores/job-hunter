@@ -65,15 +65,20 @@ export async function fetchAshbyListing(
   if (parsed.hostname !== 'jobs.ashbyhq.com')
     throw new Error('Invalid Ashby listing URL');
   const [board, id] = parsed.pathname.slice(1).split('/');
+  const boardName = decodeURIComponent(board);
+  const boardKey = boardName.toLowerCase();
   console.info(`[ashby] Fetching: ${validated}`);
-  const data = await fetchBoard(decodeURIComponent(board), options);
+  const data = await fetchBoard(boardName, options);
   const requestedId = id.toLowerCase();
   const matches = data.jobs.filter((candidate, index) => {
     const canonical = normalizeAshbyUrl(candidate.jobUrl);
     const postingUrl = canonical ? new URL(canonical) : null;
     const [postingBoard, postingId] =
       postingUrl?.pathname.slice(1).split('/') ?? [];
-    if (postingUrl?.hostname !== 'jobs.ashbyhq.com' || postingBoard !== board)
+    if (
+      postingUrl?.hostname !== 'jobs.ashbyhq.com' ||
+      decodeURIComponent(postingBoard).toLowerCase() !== boardKey
+    )
       throw new Error(
         `Invalid Ashby posting URL at index ${index} on board ${board}`,
       );

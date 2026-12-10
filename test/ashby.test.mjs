@@ -96,6 +96,25 @@ test('selection uses canonical jobUrl identity, not undocumented id', async () =
   assert.ok(text.includes('not-the-requested-uuid'));
 });
 
+test('Ashby accepts the API’s casing for the requested board', async () => {
+  const descriptionPlain = 'Build conversational AI.';
+  const { text } = await fetchAshbyListing(
+    `https://jobs.ashbyhq.com/gigaml/${ashbyId}`,
+    {
+      fetch: async () =>
+        Response.json({
+          jobs: [
+            {
+              jobUrl: `https://jobs.ashbyhq.com/GigaML/${ashbyId}`,
+              descriptionPlain,
+            },
+          ],
+        }),
+    },
+  );
+  assert.ok(text.endsWith(descriptionPlain));
+});
+
 test('unsupported posting identities fail retryably', async () => {
   for (const jobUrl of [
     `https://example.test/board/${ashbyId}`,
